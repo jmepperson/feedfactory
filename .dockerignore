@@ -7,6 +7,10 @@ data
 docs
 frontend
 scripts
+tests
+pytest.ini
+ruff.toml
+requirements-dev.txt
 tailscale-data
 .backup
 **/__pycache__

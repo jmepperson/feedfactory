@@ -14,8 +14,7 @@ file, so this is the only place to edit.
    - an AI identity as the commit author
 2. **This repository is public.** Never commit secrets, `.env`, databases, private hostnames, or
    working exploit steps for an unpatched vulnerability.
-3. **Pushing to `main` publishes images.** CI builds and pushes `:main` with no tests in front
-   of it. Work on a branch.
+3. **Pushing to `main` publishes images** once the checks pass. Work on a branch.
 4. **Never load pickles (including `joblib`) from the database.** It can come from an uploaded backup.
 
 ## What this is
@@ -40,17 +39,20 @@ also has a reader UI, topic tagging, and a chat over stored articles.
 | `frontend/src/lib/store.ts` | Zustand navigation state; TanStack Query holds server state |
 | `frontend/next.config.ts` | Rewrites that proxy to the backend. New non-`/api` backend routes must be added here |
 | `compose.yml.example` | Three services: backend, frontend (host port 3001), Mercury parser |
+| `tests/` | Backend tests. `conftest.py` has the fixtures: temporary database, local feed server, fake LLM and embeddings |
+| `scripts/` | `lock.sh` regenerates `requirements.txt`; `smoke-test.sh` builds and starts the containers |
 | `demo_feeds.opml` | Feeds imported at boot when `DEMO_MODE=true` |
 
-Runtime data lives in `/app/data` (hard-coded): `database.db`, and `feeds/<slug>.xml` for digests.
+Runtime data lives in `/app/data`, or `DATA_DIR` if set: `database.db`, and `feeds/<slug>.xml` for digests.
 
 ## Commands
 
 ```bash
-# Backend. Run from the repo root (it mounts ./static) and /app/data must be writable.
-sudo mkdir -p /app/data && sudo chown "$USER" /app/data
-pip install -r requirements.txt                       # Python 3.12
-uvicorn main:app --reload --port 8000
+# Backend. Run from the repo root (it mounts ./static). Python 3.12.
+pip install -r requirements-dev.txt
+mkdir -p data && DATA_DIR=./data uvicorn main:app --reload --port 8000
+ruff check .
+pytest                                                # about 10 seconds, no network
 
 # Dependencies: edit requirements.in, then regenerate the lock file.
 scripts/lock.sh                                       # add --upgrade to move all pins
@@ -59,17 +61,21 @@ scripts/lock.sh                                       # add --upgrade to move al
 cd frontend
 npm ci
 BACKEND_URL=http://localhost:8000 npm run dev
-npx tsc --noEmit
+npm run typecheck
+npm run lint
 npm run build
 
 # Docker. compose.yml is git-ignored; create it from the example first.
 cp compose.yml.example compose.yml
+scripts/smoke-test.sh                                 # build and start everything, as CI does
 ```
 
-There is no test suite, and `npm run lint` only opens an interactive setup prompt (FF-040).
-Until that changes, verify a backend change by exercising it against a temporary database,
-and a frontend change with `tsc`, `build` and a real browser at desktop and mobile widths.
-Say what you verified and what you did not.
+Every backend change needs a test. Open bugs have tests marked `@known_bug("FF-0xx")`: they describe
+the correct behaviour and are expected to fail. When you fix one, its test starts passing and the run
+fails until you remove the marker. Never add the marker to hide a new failure.
+
+There are no automated frontend tests, so check a frontend change in a real browser at desktop and
+mobile widths. Say what you verified and what you did not.
 
 ## How the backend works
 

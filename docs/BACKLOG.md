@@ -15,7 +15,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 ## Suggested order
 
 1. ~~**Make it buildable and patched:** FF-001, FF-002, FF-003~~ (done)
-2. **Safety net:** FF-040, FF-041, so the remaining fixes land with tests
+2. ~~**Safety net:** FF-040, FF-041~~ (done)
 3. **Login:** FF-038, with FF-022. Move it ahead of step 2 if the app turns out to be exposed
 4. **Stop losing data:** FF-005 to FF-008
 5. **Digests you can trust:** FF-009 to FF-014
@@ -67,8 +67,8 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-037 | P2 | M | Container image and compose hardening |
 | FF-038 | P1 | L | Built-in login and single sign-on |
 | FF-039 | P2 | S | LLM request compatibility |
-| FF-040 | P1 | M | No tests and no working linter |
-| FF-041 | P1 | S | CI publishes without checking anything |
+| FF-040 | done | | No tests and no working linter |
+| FF-041 | done | | CI publishes without checking anything |
 | FF-042 | P2 | S | README and pipeline docs are wrong in places |
 | FF-043 | P3 | S | Repository hygiene and dead code |
 | FF-044 | P3 | L | Split up `main.py` |
@@ -99,6 +99,11 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 - **FF-004: backup and restore.** A backup leaves out API keys; a restore keeps the ones already
   configured. An upload is checked, staged and swapped in at the next start, and the previous database is
   kept as `database.db.pre-restore-<time>` (delete these by hand).
+- **FF-040: tests and linting.** `pytest` covers the fixes above, and the open bugs marked `@known_bug`
+  have a test that fails until they are fixed. `ruff` and ESLint report real mistakes only. Not covered:
+  the frontend has no automated tests, and four `react-hooks/exhaustive-deps` warnings are tolerated.
+- **FF-041: CI.** Tests, lint, type check and a container start check run on every branch and pull request,
+  and before images are published. Images also get a `sha-<commit>` tag for rolling back. Dependabot is on.
 
 ---
 
@@ -400,23 +405,12 @@ messages.
 - [ ] The demo account is described as read-only; it is not
 - [ ] K-means is gone; clustering is HDBSCAN only
 - [ ] Focus keywords exclude non-matching articles; they do not "bias" clustering
-- [ ] Local development needs `/app/data` and `BACKEND_URL` (see `AGENTS.md`)
+- [ ] Local development needs `DATA_DIR` and `BACKEND_URL` (see `AGENTS.md`)
 - [ ] `DIGEST_PIPELINE.md` line references have drifted; refer to function names instead
 
 ---
 
 ## Engineering foundations
-
-### FF-040: No tests and no working linter (P1)
-There are no tests. `npm run lint` opens a setup prompt because ESLint was never configured
-(*reproduced*). **Fix:** make the data directory configurable (it is hard-coded to `/app/data`), add
-`pytest` with a temporary database, local HTTP feeds and stubbed LLM and embeddings, then turn the
-reproductions above into regression tests. Add ESLint and `ruff`.
-
-### FF-041: CI publishes without checking anything (P1)
-Pushes to `main` build and publish directly. **Fix:** on pull requests run tests, `tsc`, lint, the
-frontend build and a container start check; publish only after they pass. Add version tags so there is
-something to roll back to, and Dependabot or Renovate.
 
 ### FF-043: Repository hygiene and dead code (P3)
 - [x] `__pycache__/*.pyc` and `frontend/next-env.d.ts` are tracked

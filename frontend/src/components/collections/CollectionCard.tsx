@@ -8,10 +8,9 @@ import CollectionModal from "./CollectionModal";
 
 interface Props {
   collection: Collection;
-  allCategories: { id: number; name: string }[];
 }
 
-export default function CollectionCard({ collection: col, allCategories }: Props) {
+export default function CollectionCard({ collection: col }: Props) {
   const qc = useQueryClient();
   const [menuOpen, setMenuOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
@@ -112,7 +111,6 @@ export default function CollectionCard({ collection: col, allCategories }: Props
         <CollectionModal
           collection={col}
           onClose={() => setModalOpen(false)}
-          allCategories={allCategories}
         />
       )}
     </>

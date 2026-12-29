@@ -401,7 +401,6 @@ export default function ArticleStream() {
               article={article}
               selectMode={selectModeActive}
               selected={selectedArticleUrls.has(article.link)}
-              onSelect={() => toggleSelectedArticle(article.link)}
               onClick={() => {
                 if (selectModeActive) {
                   toggleSelectedArticle(article.link);
@@ -409,7 +408,6 @@ export default function ArticleStream() {
                   selectArticle(article);
                 }
               }}
-              qc={qc}
             />
           ))
         )}
@@ -547,16 +545,12 @@ function ArticleRow({
   article,
   selectMode,
   selected,
-  onSelect,
   onClick,
-  qc,
 }: {
   article: Article;
   selectMode: boolean;
   selected: boolean;
-  onSelect: () => void;
   onClick: () => void;
-  qc: ReturnType<typeof useQueryClient>;
 }) {
   const personalTags = article.personal_tags ?? [];
   const topicTags = article.topic_tags ?? [];

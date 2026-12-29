@@ -3,7 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { categories, collections, topicTags, entities, type Category, type TopicTag, type EntityStat } from "@/lib/api";
 import { useReaderStore } from "@/lib/store";
-import { MoreVertical, Trash2, Pencil, Plus, CheckCheck, Star, Layers } from "lucide-react";
+import { MoreVertical, Trash2, Pencil, CheckCheck, Star, Layers } from "lucide-react";
 import { useState } from "react";
 
 export default function CategoryGrid() {
@@ -128,9 +128,8 @@ export default function CategoryGrid() {
     );
   }
 
-  const { categories: cats = [], total_unread = 0, uncategorized_unread = 0, has_uncategorized = false, newest_ts_all = 0, favorites_count = 0, favorites_unread = 0 } = data || {};
+  const { categories: cats = [], total_unread = 0, uncategorized_unread = 0, has_uncategorized = false, favorites_count = 0, favorites_unread = 0 } = data || {};
 
-  const allTile = { id: "all", name: "All Feeds", unread_count: total_unread, newest_ts: newest_ts_all };
   const aiDigest = cats.find((c) => c.name === "AI Digest");
   const regularCats = cats.filter((c) => c.name !== "AI Digest");
 
@@ -200,7 +199,7 @@ export default function CategoryGrid() {
             </button>
           </div>
           {menuOpenId === `cat-${aiDigest.id}` && menuPos && (
-            <CategoryMenu menuPos={menuPos} cat={aiDigest} onMarkRead={() => handleMarkRead(String(aiDigest.id))} onRename={() => handleRename(aiDigest)} onDelete={() => handleDelete(aiDigest)} onCreateCollection={() => handleCreateCollection(aiDigest)} />
+            <CategoryMenu menuPos={menuPos} onMarkRead={() => handleMarkRead(String(aiDigest.id))} onRename={() => handleRename(aiDigest)} onDelete={() => handleDelete(aiDigest)} onCreateCollection={() => handleCreateCollection(aiDigest)} />
           )}
         </div>
       )}
@@ -230,7 +229,7 @@ export default function CategoryGrid() {
             </button>
           </div>
           {menuOpenId === `cat-${cat.id}` && menuPos && (
-            <CategoryMenu menuPos={menuPos} cat={cat} onMarkRead={() => handleMarkRead(String(cat.id))} onRename={() => handleRename(cat)} onDelete={() => handleDelete(cat)} onCreateCollection={() => handleCreateCollection(cat)} />
+            <CategoryMenu menuPos={menuPos} onMarkRead={() => handleMarkRead(String(cat.id))} onRename={() => handleRename(cat)} onDelete={() => handleDelete(cat)} onCreateCollection={() => handleCreateCollection(cat)} />
           )}
         </div>
       ))}
@@ -291,9 +290,8 @@ function EntityTile({ entity, isSelected, onClick }: { entity: EntityStat; isSel
   );
 }
 
-function CategoryMenu({ menuPos, cat, onMarkRead, onRename, onDelete, onCreateCollection }: {
+function CategoryMenu({ menuPos, onMarkRead, onRename, onDelete, onCreateCollection }: {
   menuPos: { top: number; left: number };
-  cat: Category;
   onMarkRead: () => void;
   onRename: () => void;
   onDelete: () => void;

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { chat, type ChatConversation, type ChatMessage, type Article } from "@/lib/api";
+import { chat, type ChatConversation, type ChatMessage } from "@/lib/api";
 import { useChatStore } from "@/lib/store";
 import ChatHeader from "./ChatHeader";
 import ChatSettingsPanel from "./ChatSettingsPanel";
@@ -49,7 +49,7 @@ export default function ChatPanel({ conversation, showBack = false, className = 
     setOptimisticMessages((prev) => [...prev, tempUserMsg]);
 
     try {
-      const assistantMsg = await chat.sendMessage(conversation.id, content);
+      await chat.sendMessage(conversation.id, content);
       // Invalidate to get both messages from server
       await qc.invalidateQueries({ queryKey: ["chat-messages", conversation.id] });
       setOptimisticMessages([]);

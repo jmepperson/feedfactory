@@ -2,19 +2,18 @@
 
 import { useState, useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { collections, feeds, categories, type Collection, type CollectionFeed } from "@/lib/api";
-import { X, Trash2, RefreshCw, Plus, Upload, Download, Check } from "lucide-react";
+import { collections, feeds, type Collection, type CollectionFeed } from "@/lib/api";
+import { X, Trash2, Plus, Upload, Download, Check } from "lucide-react";
 import { useRef } from "react";
 
 interface Props {
   collection: Collection;
   onClose: () => void;
-  allCategories: { id: number; name: string }[];
 }
 
 type Tab = "feeds" | "settings" | "prompt";
 
-export default function CollectionModal({ collection, onClose, allCategories }: Props) {
+export default function CollectionModal({ collection, onClose }: Props) {
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("feeds");
   const [feedList, setFeedList] = useState<CollectionFeed[]>(collection.feeds || []);

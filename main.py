@@ -1,7 +1,7 @@
-from fastapi import FastAPI, Request, Form, Depends, HTTPException, UploadFile, File, BackgroundTasks
-from fastapi.responses import HTMLResponse, Response, StreamingResponse, FileResponse, RedirectResponse
+from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File, BackgroundTasks
+from fastapi.responses import HTMLResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
-from sqlmodel import Session, SQLModel, create_engine, select, delete, or_, and_, Field, Relationship
+from sqlmodel import Session, SQLModel, create_engine, select, delete, Field, Relationship
 from sqlalchemy import inspect, text, UniqueConstraint
 from apscheduler.schedulers.background import BackgroundScheduler
 from contextlib import asynccontextmanager
@@ -15,7 +15,6 @@ import os
 import shutil
 import logging
 import xml.etree.ElementTree as ET
-import io
 import sqlite3
 import tempfile
 import requests
@@ -50,7 +49,8 @@ import psutil
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("FeedFactory")
 
-DB_FILE = "/app/data/database.db"
+DATA_DIR = os.environ.get("DATA_DIR", "/app/data")
+DB_FILE = f"{DATA_DIR}/database.db"
 DATABASE_URL = f"sqlite:///{DB_FILE}"
 import time as _time
 _APP_START_TIME: float = _time.time()
@@ -546,7 +546,7 @@ def sync_all_feeds():
 
         collections = session.exec(select(Collection)).all()
         for col in collections:
-            path = f"/app/data/feeds/{col.slug}.xml"
+            path = f"{DATA_DIR}/feeds/{col.slug}.xml"
             if os.path.exists(path):
                 try:
                     feed = feedparser.parse(path)
@@ -755,8 +755,8 @@ def save_rss_file(collection, cluster_items: list):
 
     cluster_items: list of (title: str, body_html: str) tuples, one per topic cluster.
     """
-    os.makedirs("/app/data/feeds", exist_ok=True)
-    filename = f"/app/data/feeds/{collection.slug}.xml"
+    os.makedirs(f"{DATA_DIR}/feeds", exist_ok=True)
+    filename = f"{DATA_DIR}/feeds/{collection.slug}.xml"
     now_str = datetime.datetime.now().strftime("%a, %d %b %Y %H:%M:%S GMT")
     run_ts = int(time.time())
 
@@ -873,7 +873,7 @@ def generate_digest_for_collection(collection_id: int):
                                                     art.scraped_content = scraped_html
                                                     scrape_session.add(art)
                                                     scrape_session.commit()
-                                    except Exception as e:
+                                    except Exception:
                                         logger.warning(f"[Auto-Scrape] Failed to scrape {entry.link}, falling back to summary.")
 
                                 # Filter by Focus Keywords
@@ -1498,8 +1498,8 @@ def collect_metrics_snapshot():
 #          DEMO MODE HOUSEKEEPING
 # ==========================================
 
-DEMO_SNAPSHOT_PATH = "/app/data/demo_snapshot.json"
-DEMO_OPML_PATH = "/app/demo_feeds.opml"
+DEMO_SNAPSHOT_PATH = f"{DATA_DIR}/demo_snapshot.json"
+DEMO_OPML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo_feeds.opml")
 
 
 def _import_opml_subscriptions(session: Session):
@@ -1709,7 +1709,7 @@ def demo_restore_snapshot():
                 ).all():
                     session.delete(art)
                 # Remove XML file
-                xml_path = f"/app/data/feeds/{col.slug}.xml"
+                xml_path = f"{DATA_DIR}/feeds/{col.slug}.xml"
                 if os.path.exists(xml_path):
                     os.remove(xml_path)
                 session.delete(col)
@@ -1878,8 +1878,8 @@ def deduplicate_entities(pairs: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
     Returns a deduplicated list.
     """
     by_label: dict[str, list[str]] = {}
-    for text, label in pairs:
-        normalized = _normalize_entity_text(text)
+    for raw, label in pairs:
+        normalized = _normalize_entity_text(raw)
         if normalized:
             by_label.setdefault(label, []).append(normalized)
 
@@ -1900,8 +1900,8 @@ def deduplicate_entities(pairs: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
         candidates = sorted(best.values(), key=_entity_sort_key)
 
         kept: list[str] = []
-        for text in candidates:
-            text_lower = text.lower()
+        for candidate in candidates:
+            text_lower = candidate.lower()
             text_words = text_lower.split()
             text_no_dot = text_lower.rstrip('.')
 
@@ -1926,7 +1926,7 @@ def deduplicate_entities(pairs: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
                         break
 
                 # Abbreviation with trailing dot: "Calif." dominated by "California"
-                if text.endswith('.') and len(text_no_dot) >= 3:
+                if candidate.endswith('.') and len(text_no_dot) >= 3:
                     if k_lower.startswith(text_no_dot) and len(k_lower) > len(text_no_dot):
                         dominated = True
                         break
@@ -1940,7 +1940,7 @@ def deduplicate_entities(pairs: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
                             break
 
             if not dominated:
-                kept.append(text)
+                kept.append(candidate)
 
         for t in kept:
             result.append((t, label))
@@ -2694,7 +2694,7 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 #               READER ROUTES
 # ==========================================
 import re
-from urllib.parse import urljoin, unquote, quote, urlparse
+from urllib.parse import unquote, quote, urlparse
 
 def extract_real_url(raw_url: str, base_url: str) -> str:
     """Uses Regex to aggressively extract true URLs from corrupted strings."""
@@ -3091,7 +3091,7 @@ def get_feed_xml(slug: str):
     slug = _sanitize_slug(slug)
     if not slug:
         raise HTTPException(status_code=400, detail="Invalid slug")
-    path = f"/app/data/feeds/{slug}.xml"
+    path = f"{DATA_DIR}/feeds/{slug}.xml"
     if not os.path.exists(path): return Response(content="<rss><channel><title>Generating...</title></channel></rss>", media_type="application/xml")
     with open(path, "r") as f: return Response(content=f.read(), media_type="application/xml")
 
@@ -3838,7 +3838,7 @@ async def api_summarize_bulk(request: Request):
                 if not cached:
                     continue
                 text = html_to_plain_text(cached.display_body)
-        except Exception as e:
+        except Exception:
             if cached:
                 text = html_to_plain_text(cached.display_body)
             else:
@@ -4068,8 +4068,8 @@ async def api_update_collection(cid: int, request: Request):
         if slug != old_slug:
             if session.exec(select(Collection).where(Collection.slug == slug)).first():
                 raise HTTPException(status_code=400, detail="Slug taken")
-            if os.path.exists(f"/app/data/feeds/{old_slug}.xml"):
-                os.rename(f"/app/data/feeds/{old_slug}.xml", f"/app/data/feeds/{slug}.xml")
+            if os.path.exists(f"{DATA_DIR}/feeds/{old_slug}.xml"):
+                os.rename(f"{DATA_DIR}/feeds/{old_slug}.xml", f"{DATA_DIR}/feeds/{slug}.xml")
         col.name = name
         col.slug = slug
         col.category_id = cat_id
@@ -4082,8 +4082,8 @@ def api_delete_collection(cid: int):
     with Session(engine) as session:
         col = session.get(Collection, cid)
         if col:
-            if os.path.exists(f"/app/data/feeds/{col.slug}.xml"):
-                os.remove(f"/app/data/feeds/{col.slug}.xml")
+            if os.path.exists(f"{DATA_DIR}/feeds/{col.slug}.xml"):
+                os.remove(f"{DATA_DIR}/feeds/{col.slug}.xml")
             for feed in col.feeds:
                 session.delete(feed)
             session.delete(col)
@@ -4805,10 +4805,10 @@ def api_system_stats():
             db_bytes += os.stat(DB_FILE + suffix).st_size
         except OSError:
             pass
-    feeds_bytes = _dir_size("/app/data/feeds")
+    feeds_bytes = _dir_size(f"{DATA_DIR}/feeds")
     data_dir_extra = 0
     try:
-        with os.scandir("/app/data") as it:
+        with os.scandir(DATA_DIR) as it:
             for entry in it:
                 if entry.is_file(follow_symlinks=False):
                     data_dir_extra += entry.stat().st_size

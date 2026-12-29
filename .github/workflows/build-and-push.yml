@@ -6,13 +6,23 @@ on:
     paths-ignore:
       - "README.md"
       - "CLAUDE.md"
+      - "AGENTS.md"
+      - "tests/**"
       - ".env.example"
       - "LICENSE"
       - ".gitignore"
       - "docs/**"
 
+# Never cancel a running publish; a newer push waits for it.
+concurrency:
+  group: publish
+
 jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
   build-backend:
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -40,6 +50,10 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          # sha-<commit> tags stay available for rolling back.
+          tags: |
+            type=ref,event=branch
+            type=sha
 
       - name: Build and push backend image
         uses: docker/build-push-action@v5
@@ -53,6 +67,7 @@ jobs:
           cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache,mode=max
 
   build-frontend:
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,6 +95,10 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}-frontend
+          # sha-<commit> tags stay available for rolling back.
+          tags: |
+            type=ref,event=branch
+            type=sha
 
       - name: Build and push frontend image
         uses: docker/build-push-action@v5

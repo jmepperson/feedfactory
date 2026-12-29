@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { collections, categories, status, type Collection } from "@/lib/api";
+import { collections, categories } from "@/lib/api";
 import TopBar from "@/components/layout/TopBar";
 import BottomNav from "@/components/layout/BottomNav";
 import CollectionCard from "@/components/collections/CollectionCard";
@@ -108,7 +108,6 @@ export default function CollectionsPage() {
               <CollectionCard
                 key={col.id}
                 collection={col}
-                allCategories={allCategories}
               />
             ))}
           </div>
