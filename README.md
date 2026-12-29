@@ -52,7 +52,7 @@ FeedFactory is a hybrid RSS feed reader and AI-powered news digest generator. It
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/jme-sds/feedfactory.git
+git clone https://github.com/jmepperson/feedfactory.git
 cd feedfactory
 ```
 
@@ -77,7 +77,7 @@ The app will be available at **http://localhost:3001**.
 The `compose.yml` can be pointed at the published image instead of building locally:
 
 ```yaml
-image: ghcr.io/jme-sds/feedfactory:latest
+image: ghcr.io/jmepperson/feedfactory:main
 ```
 
 ---
@@ -94,6 +94,7 @@ image: ghcr.io/jme-sds/feedfactory:latest
 | `DEMO_USER` | No | `demo` | Username for the demo account (only used when `DEMO_MODE=true`) |
 | `DEMO_PASS` | No | `demo` | Password for the demo account (only used when `DEMO_MODE=true`) |
 | `HF_TOKEN` | No | — | Hugging Face token used as a fallback for downloading embedding models |
+| `PRIVATE_FEED_HOSTS` | No | — | Comma-separated hostnames on your own network that feeds may be fetched from. Other private addresses are refused |
 | `TZ` | No | `America/New_York` | Timezone used for digest scheduling |
 
 ### Frontend
@@ -137,4 +138,4 @@ npm run dev   # starts on localhost:3000, proxies /api/* → localhost:8000
 
 ## CI/CD
 
-Pushing to `main` triggers `.github/workflows/build-and-push.yml`, which builds multi-architecture images (amd64 and arm64) and pushes them to `ghcr.io/jme-sds/feedfactory`.
+Pushing to `main` triggers `.github/workflows/build-and-push.yml`, which builds multi-architecture images (amd64 and arm64) and pushes them to `ghcr.io/jmepperson/feedfactory`.

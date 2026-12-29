@@ -16,7 +16,10 @@ import shutil
 import logging
 import xml.etree.ElementTree as ET
 import io
+import sqlite3
+import tempfile
 import requests
+import urllib3
 import re
 from openai import OpenAI as _OpenAI
 import concurrent.futures
@@ -32,7 +35,6 @@ import ipaddress
 from sentence_transformers import SentenceTransformer
 
 from sklearn.linear_model import SGDClassifier
-import joblib
 import numpy as np
 import array
 import sqlite_vec
@@ -97,7 +99,7 @@ _feed_backoff: dict = {}
 # Per-URL on-demand scrape cooldown: url -> float (last scrape timestamp)
 _scrape_last_fetched: dict = {}
 
-FEEDFACTORY_UA = "FeedFactory/1.0 (+https://github.com/jme-sds/feedfactory; feed-reader)"
+FEEDFACTORY_UA = "FeedFactory/1.0 (+https://github.com/jmepperson/feedfactory; feed-reader)"
 
 def _get_domain_semaphore(url: str) -> threading.Semaphore:
     """Return (creating if needed) a per-domain semaphore capped at 2 concurrent requests."""
@@ -290,7 +292,7 @@ class PersonalTag(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     user_id: str = Field(index=True)
     tag_name: str
-    model_data: Optional[bytes] = Field(default=None)   # joblib-serialized classifier
+    model_data: Optional[bytes] = Field(default=None)
     positive_count: int = Field(default=0)
     negative_count: int = Field(default=0)
     created_at: datetime.datetime = Field(default_factory=datetime.datetime.now)
@@ -352,6 +354,82 @@ def _sanitize_css_value(val: str) -> str:
     # Remove anything that could close a style block or inject HTML/JS
     return re.sub(r'[<>{};\\]', '', val)
 
+
+# --- HTML sanitization (third-party feed / scraped article content) ---
+# All article HTML is rendered client-side via dangerouslySetInnerHTML, so any
+# untrusted HTML (RSS item bodies, scraped pages) MUST be sanitized server-side.
+# nh3 (Rust/ammonia) strips <script>, event-handler attributes, and dangerous URL
+# schemes (javascript:, data:text/html, ...) that BeautifulSoup tag-stripping misses.
+import nh3
+
+# Tags allowed in any article body.
+_HTML_ALLOWED_TAGS = {
+    "p", "br", "hr", "div", "span", "blockquote", "pre", "code",
+    "ul", "ol", "li", "dl", "dt", "dd",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "strong", "b", "em", "i", "u", "s", "sub", "sup", "mark", "small",
+    "a", "img", "figure", "figcaption",
+    "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
+}
+
+# Feed bodies: no inline styles (source-controlled) — strip them.
+_FEED_ALLOWED_ATTRS = {
+    "a": {"href", "title", "target"},
+    "img": {"src", "alt", "title", "loading"},
+}
+
+# Scraped articles and digests carry inline styles that this app generates. Only the
+# properties it uses are kept, so page-supplied CSS cannot reposition or overlay the UI.
+_STYLED_ALLOWED_ATTRS = {
+    "a": {"href", "title", "target", "style"},
+    "img": {"src", "alt", "title", "loading", "style"},
+    "h5": {"style"}, "ul": {"style"}, "li": {"style"},
+}
+_STYLE_PROPERTIES = {
+    "color", "text-decoration", "font-size", "margin", "margin-top", "margin-bottom",
+    "max-width", "height", "border-radius", "display", "box-shadow",
+}
+
+# "data" is accepted here only so _filter_html_attribute can keep inline raster images.
+_HTML_URL_SCHEMES = {"http", "https", "mailto", "data"}
+_INLINE_IMAGE_RE = re.compile(r"data:image/(?:png|jpe?g|gif|webp|avif);base64,", re.IGNORECASE)
+
+
+def _filter_html_attribute(tag: str, attr: str, value: str) -> Optional[str]:
+    """Drop every data: URL except base64 raster images in <img src>."""
+    if attr in ("href", "src") and re.sub(r"[\x00-\x20]", "", value).lower().startswith("data:"):
+        return value if tag == "img" and _INLINE_IMAGE_RE.match(value) else None
+    return value
+
+
+def sanitize_feed_html(raw: str) -> str:
+    """Sanitize untrusted RSS/feed HTML for safe client-side rendering."""
+    if not raw:
+        return raw or ""
+    return nh3.clean(
+        raw,
+        tags=_HTML_ALLOWED_TAGS,
+        attributes=_FEED_ALLOWED_ATTRS,
+        attribute_filter=_filter_html_attribute,
+        url_schemes=_HTML_URL_SCHEMES,
+        link_rel="noopener noreferrer nofollow",
+    )
+
+
+def sanitize_styled_html(raw: str) -> str:
+    """Sanitize scraped articles and digests, preserving the styling this app adds."""
+    if not raw:
+        return raw or ""
+    return nh3.clean(
+        raw,
+        tags=_HTML_ALLOWED_TAGS,
+        attributes=_STYLED_ALLOWED_ATTRS,
+        attribute_filter=_filter_html_attribute,
+        filter_style_properties=_STYLE_PROPERTIES,
+        url_schemes=_HTML_URL_SCHEMES,
+        link_rel="noopener noreferrer nofollow",
+    )
+
 def _sanitize_slug(slug: str) -> str:
     """Ensure a slug is safe for use in filesystem paths — alphanumeric, hyphens, underscores only."""
     return re.sub(r'[^a-zA-Z0-9_-]', '', slug)
@@ -405,7 +483,7 @@ def fetch_external_feed(url, etag=None, last_modified=None):
     for attempt in range(2):
         try:
             with sem:
-                resp = requests.get(url, headers=headers, timeout=12)
+                resp = _fetch_guarded(url, allowed_hosts=PRIVATE_FEED_HOSTS, headers=headers, timeout=12)
 
             if resp.status_code == 304:
                 return _FEED_NOT_MODIFIED
@@ -438,6 +516,9 @@ def fetch_external_feed(url, etag=None, last_modified=None):
                 time.sleep(3)
             else:
                 logger.warning(f"[Feed] Timeout on retry for {url}, giving up.")
+        except HTTPException as e:
+            logger.warning(f"[Feed] Refused to fetch {url}: {e.detail}")
+            break
         except requests.exceptions.RequestException as e:
             logger.warning(f"[Feed] Request error for {url}: {e}")
             break
@@ -472,6 +553,7 @@ def sync_all_feeds():
                     for entry in feed.entries:
                         if not session.exec(select(CachedArticle).where(CachedArticle.link == entry.link)).first():
                             body = entry.content[0].value if 'content' in entry and entry.content else entry.get('summary', '') or entry.get('description', '')
+                            body = sanitize_styled_html(body)
                             session.add(CachedArticle(
                                 ui_id=str(hash(entry.link)), feed_id=f"col_{col.id}", link=entry.link, title=entry.title, display_body=body,
                                 published=parse_date(entry), source_title=f"✨ {col.name}", source_color="#1095c1",
@@ -508,6 +590,7 @@ def sync_all_feeds():
                         for entry in feed.entries:
                             if not session.exec(select(CachedArticle).where(CachedArticle.link == entry.link)).first():
                                 body = entry.content[0].value if 'content' in entry and entry.content else entry.get('summary', '') or entry.get('description', '')
+                                body = sanitize_feed_html(body)
                                 session.add(CachedArticle(
                                     ui_id=str(hash(entry.link)), feed_id=f"sub_{sub.id}", link=entry.link, title=entry.title, display_body=body,
                                     published=parse_date(entry), source_title=title, source_color="#4CAF50",
@@ -935,7 +1018,7 @@ def generate_digest_for_collection(collection_id: int):
                 sources_html = "\n<h5 style='margin-top: 1rem; margin-bottom: 0.5rem; color: #888;'>Sources:</h5>\n<ul style='font-size: 0.9rem; margin-bottom: 1.5rem;'>\n"
                 for article in cluster:
                     safe_title = html.escape(article['title'])
-                    safe_link = article['link']
+                    safe_link = html.escape(article['link'] or '', quote=True)
                     sources_html += f"    <li style='margin-bottom: 0.25rem;'><a href='{safe_link}' target='_blank' style='color: #1095c1; text-decoration: none;'>{safe_title}</a></li>\n"
                 sources_html += "</ul>\n"
 
@@ -945,7 +1028,7 @@ def generate_digest_for_collection(collection_id: int):
                     context_html = "\n<h5 style='margin-top: 1rem; margin-bottom: 0.5rem; color: #888;'>Context:</h5>\n<ul style='font-size: 0.9rem; margin-bottom: 1.5rem;'>\n"
                     for h in historical:
                         safe_title = html.escape(h['title'])
-                        safe_link = h['url']
+                        safe_link = html.escape(h['url'] or '', quote=True)
                         context_html += f"    <li style='margin-bottom: 0.25rem;'><a href='{safe_link}' target='_blank' style='color: #888; text-decoration: none;'>{safe_title}</a></li>\n"
                     context_html += "</ul>\n"
 
@@ -1017,6 +1100,47 @@ def scheduled_checker():
                         t.start()
             except Exception: pass
 
+
+
+# Stored in SQLite's user_version. Raise it when the HTML sanitizer becomes stricter.
+CONTENT_VERSION = 1
+
+
+def _sanitize_stored_content(engine):
+    """Clean content saved by versions that did not sanitize it. Runs once per database."""
+    with Session(engine) as session:
+        if session.execute(text("PRAGMA user_version")).scalar() >= CONTENT_VERSION:
+            return
+        # Old classifiers are pickles, which are unsafe to load, so they start again from zero.
+        for table in ("topictag", "personaltag"):
+            session.execute(text(
+                f"UPDATE {table} SET model_data = NULL, positive_count = 0, negative_count = 0 "
+                "WHERE model_data IS NOT NULL AND CAST(substr(model_data, 1, 1) AS TEXT) != '{'"
+            ))
+        session.commit()
+
+        last_id = changed = 0
+        while True:
+            rows = session.execute(text(
+                "SELECT id, is_generated, display_body, scraped_content FROM cachedarticle "
+                "WHERE id > :last_id ORDER BY id LIMIT 200"
+            ), {"last_id": last_id}).all()
+            if not rows:
+                break
+            for row in rows:
+                last_id = row.id
+                clean_body = sanitize_styled_html if row.is_generated else sanitize_feed_html
+                body = clean_body(row.display_body)
+                scraped = sanitize_styled_html(row.scraped_content) if row.scraped_content else row.scraped_content
+                if body != row.display_body or scraped != row.scraped_content:
+                    session.execute(text(
+                        "UPDATE cachedarticle SET display_body = :body, scraped_content = :scraped WHERE id = :id"
+                    ), {"body": body, "scraped": scraped, "id": row.id})
+                    changed += 1
+            session.commit()
+        session.execute(text(f"PRAGMA user_version = {CONTENT_VERSION}"))
+        session.commit()
+        logger.info(f"[Migration] Sanitized stored content ({changed} articles changed).")
 
 
 def upgrade_db_schema(engine):
@@ -1096,6 +1220,8 @@ def upgrade_db_schema(engine):
             session.commit()
         except Exception as e:
             logger.warning(f"[Migration] NULL backfill failed (may be expected on first run): {e}")
+
+    _sanitize_stored_content(engine)
 
     # Clean up existing HTML-contaminated or garbage entity tags
     try:
@@ -1916,8 +2042,9 @@ class TopicTagClassifier:
 
     The MiniLM model is NEVER touched here; we only consume its output vectors.
 
-    Serialization: the full state is packed with joblib into a compact bytes
-    blob stored in TopicTag.model_data.
+    Serialization: the learned weights are stored as JSON in TopicTag.model_data. Never use
+    pickle or joblib here: the database can come from an uploaded backup, and loading a
+    pickle runs code.
     """
 
     def __init__(self) -> None:
@@ -1949,22 +2076,39 @@ class TopicTagClassifier:
         return int(self.clf.predict([embedding])[0])
 
     def serialize(self) -> bytes:
-        buf = io.BytesIO()
-        joblib.dump(
-            {"clf": self.clf, "positive_count": self.positive_count, "negative_count": self.negative_count},
-            buf, compress=3,
-        )
-        return buf.getvalue()
+        weights = None
+        if hasattr(self.clf, "coef_"):
+            weights = {
+                "coef": self.clf.coef_.ravel().tolist(),
+                "intercept": self.clf.intercept_.tolist(),
+                "t": float(self.clf.t_),
+            }
+        return json.dumps({
+            "weights": weights,
+            "positive_count": self.positive_count,
+            "negative_count": self.negative_count,
+        }).encode()
 
     @classmethod
     def deserialize(cls, data: bytes) -> "TopicTagClassifier":
-        buf = io.BytesIO(data)
-        state = joblib.load(buf)
-        obj = cls.__new__(cls)
-        obj.clf = state["clf"]
-        obj.positive_count = state["positive_count"]
-        obj.negative_count = state["negative_count"]
-        return obj
+        """Restore a classifier; unreadable data gives a new, untrained one."""
+        obj = cls()
+        try:
+            state = json.loads(data)
+            weights = state["weights"]
+            if weights:
+                coef = np.array(weights["coef"], dtype=np.float64).reshape(1, -1)
+                intercept = np.array(weights["intercept"], dtype=np.float64).reshape(1)
+                # One pass creates sklearn's internal state, then the saved weights replace it.
+                obj.clf.partial_fit(np.zeros_like(coef), [1], classes=[0, 1])
+                obj.clf.coef_, obj.clf.intercept_ = coef, intercept
+                obj.clf.t_ = float(weights["t"])
+            obj.positive_count = int(state["positive_count"])
+            obj.negative_count = int(state["negative_count"])
+            return obj
+        except (ValueError, KeyError, TypeError) as e:
+            logger.warning(f"[TopicTag] Ignoring unreadable classifier data: {e}")
+            return cls()
 
 
 # In-memory cache: tag_id -> TopicTagClassifier
@@ -2289,6 +2433,7 @@ def _recreate_vec_tables(session: Session, dim: int):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    apply_pending_restore()
     SQLModel.metadata.create_all(engine)
     upgrade_db_schema(engine)
 
@@ -2472,8 +2617,69 @@ class DemoAuthMiddleware(BaseHTTPMiddleware):
             return Response(content='{"detail":"Unauthorized"}', status_code=401, media_type="application/json")
         return StarletteRedirect("/login", status_code=303)
 
+# --- Rate limiting (defense-in-depth for expensive / outbound-heavy endpoints) ---
+_rate_limit_lock = threading.Lock()
+_rate_limit_buckets: dict = {}  # bucket -> [window_start_ts, count]
+
+# bucket_name -> (max_calls, window_seconds). Only mutating requests are limited.
+# Limits are shared by all clients: the app has one user, and every request arrives through
+# the frontend container, so a per-client limit would rest on headers the client can forge.
+_RATE_LIMITS = {
+    "summarize": (12, 60),
+    "fetch_content": (60, 60),
+    "test_conn": (12, 60),
+    "reembed": (3, 300),
+    "trigger": (20, 60),
+    "restore": (10, 300),
+}
+
+
+def _rate_limit_bucket(path: str) -> Optional[str]:
+    """Map a request path to a rate-limit bucket name, or None if unlimited."""
+    if path in ("/api/articles/summarize", "/api/articles/summarize_bulk"):
+        return "summarize"
+    if path in ("/api/reader/fetch_content", "/reader/fetch_content"):
+        return "fetch_content"
+    if path in ("/api/settings/test_llm", "/api/settings/test_embedding"):
+        return "test_conn"
+    if path == "/api/settings/reembed":
+        return "reembed"
+    if path == "/api/settings/restore":
+        return "restore"
+    if path == "/api/collections/trigger_all":
+        return "trigger"
+    if path.startswith("/api/collections/") and path.endswith("/trigger"):
+        return "trigger"
+    return None
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        if request.method not in _CSRF_SAFE_METHODS:
+            bucket = _rate_limit_bucket(request.url.path)
+            if bucket is not None:
+                max_calls, window = _RATE_LIMITS[bucket]
+                now = time.time()
+                with _rate_limit_lock:
+                    entry = _rate_limit_buckets.get(bucket)
+                    if entry is None or now - entry[0] >= window:
+                        _rate_limit_buckets[bucket] = [now, 1]
+                    elif entry[1] >= max_calls:
+                        retry = int(window - (now - entry[0])) + 1
+                        return Response(
+                            content='{"detail":"Rate limit exceeded. Please slow down."}',
+                            status_code=429,
+                            media_type="application/json",
+                            headers={"Retry-After": str(retry)},
+                        )
+                    else:
+                        entry[1] += 1
+        return await call_next(request)
+
+
 app.add_middleware(CSRFMiddleware)
 app.add_middleware(DemoAuthMiddleware)
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://frontend:3000"],
@@ -2522,6 +2728,8 @@ def scrape_article_html(url: str) -> str:
     Fetch and parse an article via the Postlight parser sidecar, then sanitize HTML for safe rendering.
     Returns sanitized HTML.
     """
+    # SSRF guard: only fetch public http/https origins (blocks file://, internal hosts, etc.)
+    _assert_public_url(url)
     parser_api_url = f"http://parser:3000/parser?url={quote(url, safe='')}"
     response = requests.get(parser_api_url, timeout=30)
     response.raise_for_status()
@@ -2593,7 +2801,9 @@ def scrape_article_html(url: str) -> str:
             if attr in img.attrs:
                 del img[attr]
 
-    return header_image_html + str(soup)
+    # Final safety net: allow-list sanitize to drop any event handlers, javascript:
+    # URLs, or dangerous tags the transforms above didn't remove.
+    return sanitize_styled_html(header_image_html + str(soup))
 
 
 def html_to_plain_text(html: str) -> str:
@@ -2682,10 +2892,10 @@ def _batch_scrape_subscription(sub_id: int):
 def fetch_content(url: str = Form(...)):
     try:
         return scrape_article_html(url)
-    except Exception as e:
+    except Exception:
         import traceback
         logger.error(f"Scrape Error: {traceback.format_exc()}")
-        return f"<p style='color: #ff4444;'>Scrape Failed: {str(e)}</p>"
+        return "<p style='color: #ff4444;'>Scrape failed. See server logs for details.</p>"
 
 
 # ── Image proxy ────────────────────────────────────────────────────────────────
@@ -2709,32 +2919,130 @@ def _cache_put(url_hash: str, content_type: str, data: bytes):
     _IMAGE_CACHE_ORDER.append(url_hash)
 
 
+# Hostnames on a private network that feeds may be fetched from, e.g. "rss.home.arpa,10.0.0.5".
+# Applies to feeds only; images and scraped articles are always restricted to public addresses.
+PRIVATE_FEED_HOSTS = frozenset(
+    h.strip().lower() for h in os.environ.get("PRIVATE_FEED_HOSTS", "").split(",") if h.strip()
+)
+
+
+def _is_public_ip(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    # is_global also excludes shared address space (100.64.0.0/10), used by e.g. Tailscale.
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def _resolve_public(hostname: str, port: int) -> List[str]:
+    """Resolve a host, raising 403 if any of its addresses is not public."""
+    try:
+        infos = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise HTTPException(status_code=502, detail="Could not resolve host")
+    addresses = list(dict.fromkeys(info[4][0] for info in infos))
+    if not addresses or not all(_is_public_ip(a) for a in addresses):
+        raise HTTPException(status_code=403, detail="Access to private addresses forbidden")
+    return addresses
+
+
+def _assert_public_url(url: str, allowed_hosts: frozenset = frozenset()) -> bool:
+    """SSRF guard: raise HTTPException unless url is http/https and resolves only to public IPs.
+
+    Returns False when the host was accepted through allowed_hosts instead.
+    """
+    try:
+        parsed = urlparse(url)
+        hostname, port = parsed.hostname or "", parsed.port
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid URL")
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(status_code=400, detail="Only http/https URLs are allowed")
+    if not hostname:
+        raise HTTPException(status_code=400, detail="Invalid URL: no hostname")
+    if hostname.lower() in allowed_hosts:
+        return False
+    _resolve_public(hostname, port or (443 if parsed.scheme == "https" else 80))
+    return True
+
+
+class _PinnedConnectionMixin:
+    """Connects to the address that was checked, so DNS cannot change between check and use."""
+
+    def _new_conn(self):
+        error = None
+        for address in _resolve_public(self._dns_host, self.port):
+            try:
+                return urllib3.util.connection.create_connection(
+                    (address, self.port), self.timeout,
+                    source_address=self.source_address, socket_options=self.socket_options,
+                )
+            except OSError as e:
+                error = e
+        if isinstance(error, socket.timeout):
+            raise urllib3.exceptions.ConnectTimeoutError(self, f"Connection to {self.host} timed out")
+        raise urllib3.exceptions.NewConnectionError(self, f"Failed to connect to {self.host}: {error}")
+
+
+class _PinnedHTTPConnection(_PinnedConnectionMixin, urllib3.connection.HTTPConnection):
+    pass
+
+
+class _PinnedHTTPSConnection(_PinnedConnectionMixin, urllib3.connection.HTTPSConnection):
+    pass
+
+
+class _PinnedHTTPPool(urllib3.HTTPConnectionPool):
+    ConnectionCls = _PinnedHTTPConnection
+
+
+class _PinnedHTTPSPool(urllib3.HTTPSConnectionPool):
+    ConnectionCls = _PinnedHTTPSConnection
+
+
+class _PublicOnlyAdapter(requests.adapters.HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _PinnedHTTPPool, "https": _PinnedHTTPSPool}
+
+
+def _fetch_guarded(url: str, *, max_redirects: int = 5, allowed_hosts: frozenset = frozenset(), **kwargs):
+    """GET that only reaches public addresses.
+
+    Redirects are followed manually and every hop is checked again, so a public URL cannot
+    redirect into an internal address. The connection itself is pinned to a checked address
+    (unless an HTTP proxy is configured, in which case the proxy resolves the name).
+    """
+    for _ in range(max_redirects + 1):
+        public_only = _assert_public_url(url, allowed_hosts)
+        # Not closed here: a streamed response still needs its connection.
+        session = requests.Session()
+        if public_only:
+            session.mount("http://", _PublicOnlyAdapter())
+            session.mount("https://", _PublicOnlyAdapter())
+        resp = session.get(url, allow_redirects=False, **kwargs)
+        if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+            next_url = urljoin(url, resp.headers["location"])
+            resp.close()
+            url = next_url
+            continue
+        return resp
+    raise HTTPException(status_code=502, detail="Too many redirects")
+
+
+# Proxied images are served from this app's own origin. The sandbox stops an SVG from running
+# scripts when it is opened directly; nosniff stops a mislabelled file being treated as HTML.
+_IMAGE_RESPONSE_HEADERS = {
+    "Cache-Control": "public, max-age=86400",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
 @app.get("/reader/image_proxy")
 def image_proxy(url: str):
     """Server-side image proxy: fetches remote images to bypass hotlink/CORS restrictions."""
-    # Validate scheme
-    try:
-        parsed = urlparse(url)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid URL")
-
-    if parsed.scheme not in ("http", "https"):
-        raise HTTPException(status_code=400, detail="Only http/https URLs are allowed")
-
-    hostname = parsed.hostname or ""
-    if not hostname:
-        raise HTTPException(status_code=400, detail="Invalid URL: no hostname")
-
-    # SSRF guard: block requests to private/loopback addresses
-    try:
-        resolved_ip = socket.gethostbyname(hostname)
-        ip_obj = ipaddress.ip_address(resolved_ip)
-        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local:
-            raise HTTPException(status_code=403, detail="Access to private addresses forbidden")
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=502, detail="Could not resolve image host")
+    # SSRF guard (scheme + resolved-IP validation); redirects are re-validated per hop below.
+    _assert_public_url(url)
 
     # Cache lookup
     url_hash = hashlib.sha256(url.encode()).hexdigest()
@@ -2743,12 +3051,13 @@ def image_proxy(url: str):
         _IMAGE_CACHE_ORDER.remove(url_hash)
         _IMAGE_CACHE_ORDER.append(url_hash)
         return Response(content=data, media_type=content_type,
-                        headers={"Cache-Control": "public, max-age=86400"})
+                        headers=_IMAGE_RESPONSE_HEADERS)
 
     # Fetch from origin
     try:
-        r = requests.get(url, headers=_PROXY_HEADERS, timeout=15,
-                         allow_redirects=True, stream=True)
+        r = _fetch_guarded(url, headers=_PROXY_HEADERS, timeout=15, stream=True)
+    except HTTPException:
+        raise
     except requests.exceptions.RequestException as exc:
         logger.warning(f"Image proxy fetch failed for {url}: {exc}")
         raise HTTPException(status_code=502, detail="Failed to fetch image")
@@ -2772,7 +3081,7 @@ def image_proxy(url: str):
 
     _cache_put(url_hash, content_type, data)
     return Response(content=data, media_type=content_type,
-                    headers={"Cache-Control": "public, max-age=86400"})
+                    headers=_IMAGE_RESPONSE_HEADERS)
 
 
 
@@ -3135,6 +3444,13 @@ async def api_add_subscription(request: Request):
         if existing:
             return {"id": existing.id, "url": existing.url, "title": existing.title, "category_id": existing.category_id}
         try:
+            _assert_public_url(url, PRIVATE_FEED_HOSTS)
+        except HTTPException as e:
+            if e.status_code == 403:
+                raise HTTPException(status_code=400, detail="This feed is on a private address. Add its hostname to PRIVATE_FEED_HOSTS to allow it.")
+            if e.status_code == 400:
+                raise
+        try:
             f = fetch_external_feed(url)
             title = f.feed.get('title', 'New Feed') if f else 'New Feed'
         except:
@@ -3489,7 +3805,7 @@ async def api_summarize_article(request: Request):
     )
     try:
         summary_html = call_llm(settings, f"Summarize this text:\n\n{text}", system_prompt)
-        summary_html = summary_html.replace("```html", "").replace("```", "").strip()
+        summary_html = sanitize_feed_html(summary_html.replace("```html", "").replace("```", "").strip())
         return {"summary": summary_html}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -3549,7 +3865,7 @@ async def api_summarize_bulk(request: Request):
     )
     try:
         summary_html = call_llm(settings, f"Summarize these articles together:\n\n{combined_text}", system_prompt)
-        summary_html = summary_html.replace("```html", "").replace("```", "").strip()
+        summary_html = sanitize_feed_html(summary_html.replace("```html", "").replace("```", "").strip())
         return {"summary": summary_html}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -4237,31 +4553,152 @@ async def api_test_llm(request: Request):
         raise HTTPException(status_code=403, detail="Connection testing disabled in demo mode")
     data = await request.json()
     with Session(engine) as session:
-        settings = get_settings(session)
-        if data.get("api_endpoint"):
-            settings.api_endpoint = data["api_endpoint"]
-        if data.get("api_key"):
-            settings.api_key = data["api_key"]
-        if data.get("model_name"):
-            settings.model_name = data["model_name"]
+        stored = get_settings(session)
+        stored_endpoint, stored_key, stored_model = stored.api_endpoint, stored.api_key, stored.model_name
+
+    endpoint = data.get("api_endpoint") or stored_endpoint
+    model = data.get("model_name") or stored_model
+    req_key = data.get("api_key")
+    # Only reuse the stored provider key when testing the already-saved endpoint. Never
+    # send it to a caller-supplied endpoint — that would exfiltrate the key via SSRF.
+    if req_key:
+        key = req_key
+    elif _get_api_base_url(endpoint) == _get_api_base_url(stored_endpoint):
+        key = stored_key
+    else:
+        key = None
+
+    # Build a throwaway config object (not attached to any session) for the test call.
+    cfg = GlobalSettings(api_endpoint=endpoint, api_key=key, model_name=model)
     try:
-        res = call_llm(settings, "Reply with 'Connection successful!' and nothing else.", "You are a helpful assistant.")
+        res = call_llm(cfg, "Reply with 'Connection successful!' and nothing else.", "You are a helpful assistant.")
         return {"ok": True, "message": res}
     except Exception as e:
         raise HTTPException(status_code=502, detail=str(e))
 
+RESTORE_PENDING_FILE = DB_FILE + ".restore-pending"
+_API_KEY_COLUMNS = ("api_key", "embed_api_key")
+
+
+def _remove_file(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def backup_database():
+    """Return a consistent snapshot of the database, without API keys, as a download."""
+    from starlette.background import BackgroundTask
+
+    fd, tmp_path = tempfile.mkstemp(suffix=".db", prefix="feedfactory-backup-")
+    os.close(fd)
+    try:
+        # VACUUM INTO accepts an existing empty file, and is coherent while writes are in flight.
+        with engine.connect() as conn:
+            conn.exec_driver_sql("VACUUM INTO ?", (tmp_path,))
+        db = sqlite3.connect(tmp_path)
+        try:
+            for column in _API_KEY_COLUMNS:
+                db.execute(f"UPDATE globalsettings SET {column} = ''")
+            db.commit()
+            db.execute("VACUUM")  # also clears the old values from free pages
+        finally:
+            db.close()
+    except Exception:
+        _remove_file(tmp_path)
+        raise
+
+    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    return FileResponse(
+        tmp_path,
+        media_type="application/octet-stream",
+        filename=f"feedfactory-backup-{ts}.db",
+        background=BackgroundTask(_remove_file, tmp_path),
+    )
+
+
+def _check_backup_file(path: str) -> None:
+    """Raise HTTPException unless path is an intact FeedFactory database."""
+    with open(path, "rb") as f:
+        if f.read(16) != b"SQLite format 3\x00":
+            raise HTTPException(status_code=400, detail="Not a valid SQLite database file")
+    db = sqlite3.connect(path)
+    try:
+        objects = db.execute("SELECT type, name FROM sqlite_master").fetchall()
+        # The app defines neither, and both could run statements of the uploader's choosing.
+        if any(kind in ("trigger", "view") for kind, _ in objects):
+            raise HTTPException(status_code=400, detail="Uploaded database contains unexpected triggers or views")
+        if not {("table", "cachedarticle"), ("table", "globalsettings")} <= set(objects):
+            raise HTTPException(status_code=400, detail="Uploaded database is missing expected FeedFactory tables")
+        db.enable_load_extension(True)
+        sqlite_vec.load(db)
+        db.enable_load_extension(False)
+        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise HTTPException(status_code=400, detail="Uploaded database failed integrity check")
+        # Have the next start sanitize its content again, whatever version it claims to be.
+        db.execute("PRAGMA user_version = 0")
+        db.commit()
+    except sqlite3.DatabaseError:
+        raise HTTPException(status_code=400, detail="Uploaded file is not a readable SQLite database")
+    finally:
+        db.close()
+
+
+def apply_pending_restore() -> None:
+    """Swap in an uploaded backup. Must run at startup, before the engine opens the database:
+    replacing the file under a live connection lets SQLite replay the old write-ahead log over it."""
+    if not os.path.exists(RESTORE_PENDING_FILE):
+        return
+    if os.path.exists(DB_FILE):
+        _copy_missing_api_keys(DB_FILE, RESTORE_PENDING_FILE)
+        saved = f"{DB_FILE}.pre-restore-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        # The write-ahead log can hold recent changes, so it stays with the old database.
+        for suffix in ("-wal", "-shm", ""):
+            if os.path.exists(DB_FILE + suffix):
+                os.replace(DB_FILE + suffix, saved + suffix)
+        logger.info(f"[Restore] Previous database kept as {saved}")
+    os.replace(RESTORE_PENDING_FILE, DB_FILE)
+    logger.info("[Restore] Backup restored.")
+
+
+def _copy_missing_api_keys(source: str, target: str) -> None:
+    """Backups contain no API keys, so carry over the ones already configured."""
+    old, new = sqlite3.connect(source), sqlite3.connect(target)
+    try:
+        for column in _API_KEY_COLUMNS:
+            try:
+                row = old.execute(f"SELECT {column} FROM globalsettings LIMIT 1").fetchone()
+                if row and row[0]:
+                    new.execute(f"UPDATE globalsettings SET {column} = ? WHERE COALESCE({column}, '') = ''", row)
+                    new.commit()
+            except sqlite3.Error as e:  # e.g. a backup from before the column existed
+                logger.warning(f"[Restore] Could not carry over {column}: {e}")
+    finally:
+        old.close()
+        new.close()
+
+
 @app.get("/api/settings/backup")
 def api_backup_database():
+    if DEMO_MODE:
+        raise HTTPException(status_code=403, detail="Backup disabled in demo mode")
     return backup_database()
 
 @app.post("/api/settings/restore")
-async def api_restore_database(file: UploadFile = File(...)):
+def api_restore_database(file: UploadFile = File(...)):
     if DEMO_MODE:
         raise HTTPException(status_code=403, detail="Restore disabled in demo mode")
-    content = await file.read()
-    with open(DB_FILE, "wb") as f:
-        f.write(content)
-    return {"ok": True, "message": "Database restored. Please restart the container."}
+    # Upload next to the database so the final rename is atomic.
+    fd, tmp_path = tempfile.mkstemp(suffix=".upload", dir=os.path.dirname(DB_FILE))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            shutil.copyfileobj(file.file, f)
+        _check_backup_file(tmp_path)
+        os.replace(tmp_path, RESTORE_PENDING_FILE)
+    finally:
+        _remove_file(tmp_path)
+    return {"ok": True, "message": "Backup accepted. Restart the backend container to finish restoring it."}
 
 
 # ---------------------------------------------------------------------------
@@ -4270,6 +4707,8 @@ async def api_restore_database(file: UploadFile = File(...)):
 
 @app.post("/api/settings/test_embedding")
 async def api_test_embedding(request: Request):
+    if DEMO_MODE:
+        raise HTTPException(status_code=403, detail="Connection testing disabled in demo mode")
     data = await request.json()
     source = data.get("embed_source", "local")
     if source == "local":
@@ -4284,12 +4723,14 @@ async def api_test_embedding(request: Request):
         return {"ok": False, "message": "Endpoint is required"}
     endpoint = endpoint_base if endpoint_base.endswith("/embeddings") else endpoint_base + "/embeddings"
     api_key = str(data.get("embed_api_key", ""))
-    # When mirroring the generative model, the key is never sent from the browser —
-    # resolve it server-side from the stored generative settings instead.
+    # When mirroring the generative model, resolve BOTH endpoint and key from the stored
+    # generative settings — never send the stored key to a caller-supplied endpoint.
     if not api_key and data.get("embed_same_as_generative"):
         with Session(engine) as session:
             stored = get_settings(session)
-            api_key = stored.api_key or ""
+        stored_base = _get_api_base_url(stored.api_endpoint)
+        endpoint = stored_base if stored_base.endswith("/embeddings") else stored_base + "/embeddings"
+        api_key = stored.api_key or ""
     model_name = clean_model_id(str(data.get("embed_model_name", "")))
     if not model_name:
         return {"ok": False, "message": "Model name is required"}

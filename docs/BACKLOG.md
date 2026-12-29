@@ -1,6 +1,6 @@
 # FeedFactory backlog
 
-Full sweep of `main` at `5f3cf13` and the unmerged `security-hardening` branch, 2026-12-29.
+Full sweep of `main` at `5f3cf13` and the then unmerged `security-hardening` branch, 2026-12-29.
 Line numbers refer to that commit.
 
 **Priority:** P0 = fix before the next build or deploy. P1 = data loss, broken core feature
@@ -14,10 +14,10 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 
 ## Suggested order
 
-1. **Make it buildable and patched:** FF-001, FF-002, FF-003
+1. ~~**Make it buildable and patched:** FF-001, FF-002, FF-003~~ (done)
 2. **Safety net:** FF-040, FF-041, so the remaining fixes land with tests
 3. **Login:** FF-038, with FF-022. Move it ahead of step 2 if the app turns out to be exposed
-4. **Stop losing data:** FF-004 to FF-008
+4. **Stop losing data:** FF-005 to FF-008
 5. **Digests you can trust:** FF-009 to FF-014
 6. **Responsiveness:** FF-015 to FF-017
 7. **Reader bugs:** FF-018 to FF-023
@@ -28,10 +28,10 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 
 | ID | Pri | Size | Item |
 |---|---|---|---|
-| FF-001 | P0 | S | Any fresh backend build crashes at startup |
-| FF-002 | P0 | M | Next.js 15.2.4 has critical published vulnerabilities |
-| FF-003 | P0 | M | Finish and merge `security-hardening` |
-| FF-004 | P1 | S | Backup fails, and restore silently does nothing |
+| FF-001 | done | | Any fresh backend build crashes at startup |
+| FF-002 | done | | Next.js 15.2.4 has critical published vulnerabilities |
+| FF-003 | done | | Finish and merge `security-hardening` |
+| FF-004 | done | | Backup fails, and restore silently does nothing |
 | FF-005 | P1 | M | Deletes leave orphans that attach to new articles and collections |
 | FF-006 | P1 | S | Re-embedding wipes digest history and duplicates entities |
 | FF-007 | P1 | S | Changing the theme erases other saved settings |
@@ -72,76 +72,37 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-042 | P2 | S | README and pipeline docs are wrong in places |
 | FF-043 | P3 | S | Repository hygiene and dead code |
 | FF-044 | P3 | L | Split up `main.py` |
+| FF-045 | P2 | S | The article parser can reach the internal network |
 
 ---
 
-## P0: before the next build or deploy
+## Done
 
-### FF-001: Any fresh backend build crashes at startup
-*Reproduced.* `requirements.txt` has no version pins (only `starlette<1.0.0`). `sqlmodel` 0.0.45
-(2026-09-21) began rejecting naive datetimes, which every model here uses. On a new database
-startup aborts while creating the default topic tags; on an existing one, writes containing
-datetimes fail. 0.0.44 works. The image published in June is unaffected **until rebuilt**, and
-any push to `main` outside the ignored paths rebuilds it.
-
-**Fix:** cap `sqlmodel<0.0.45` now. Then pin everything with a lock file (`uv pip compile` or
-`pip-tools`), and separately decide whether to move to timezone-aware datetimes.
-**Done when:** two builds a month apart install identical versions and the container starts on
-both an empty and an existing database.
-
-### FF-002: Next.js 15.2.4 has critical published vulnerabilities
-*Confirmed with `npm audit`:* 18 production findings, 1 critical package (`next`), 13 high. They
-include remote code execution in React Server Components
-([GHSA-9qr9-h5gf-34mp](https://github.com/advisories/GHSA-9qr9-h5gf-34mp)) and in image
-optimization ([GHSA-2464-fhr4-w9xw](https://github.com/advisories/GHSA-2464-fhr4-w9xw)).
-Applicability to this app was not tested individually, but it uses the App Router and
-`next/image`.
-
-**Fix:** upgrade to the release `npm audit` recommends (15.5.31 at time of writing). Remove
-`next-pwa`, which is unused and brings in several of the high findings. Use `npm ci` in
-`frontend/Dockerfile`; it currently runs `npm install` with errors hidden.
-**Done when:** `npm audit --omit=dev` shows no critical or high findings and all five pages work.
-
-### FF-003: Finish and merge `security-hardening`
-The branch (3 commits, 2026-07-02) was never merged. It adds server-side HTML sanitization,
-SSRF guards, API-key leak protection, rate limiting, a working backup and validated restore. It
-merges cleanly into `main` at `5f3cf13`; expect a small conflict in `CLAUDE.md` with this sweep.
-`main` has none of these protections today.
-
-Gaps to close as part of the merge:
-
-- [ ] Stored classifier models are loaded with `joblib`, which must never read untrusted data,
-      yet restore accepts them from an uploaded database. Discard `topictag.model_data` on
-      restore, or store plain numeric weights. *Reproduced on the branch.*
-- [ ] Rows stored before the upgrade are not sanitized. Add a one-time pass over
-      `display_body` and `scraped_content`.
-- [ ] Source links in generated digests are not escaped (`main.py:938`, `948`). *Reproduced.*
-- [ ] The image proxy serves SVG from the app's own origin. Reject SVG or send a restrictive
-      `Content-Security-Policy`, and add `X-Content-Type-Options: nosniff`. *Reproduced.*
-- [ ] The rate limiter trusts client-supplied IP headers. Honour them only from a configured
-      proxy. *Reproduced.*
-- [ ] The SSRF check resolves DNS separately from the request, and feed URLs are not checked at
-      all. Decide whether internal feeds are allowed.
-- [ ] Inline `data:` images are now stripped, although the scraper deliberately keeps them.
-- [ ] Restore replaces the file under a live connection; see FF-004.
-
-The branch also carries two optional follow-up plans in `docs/followups/` (CSRF redesign,
-Cloudflare Access JWT verification). FF-022 and FF-038 overlap with them.
+- **FF-001: fresh backend builds crashed at startup.** All Python packages are now pinned in
+  `requirements.txt`, generated from `requirements.in` by `scripts/lock.sh`. `sqlmodel` is capped below
+  0.0.45, which rejects the naive datetimes used by every model; moving to timezone-aware datetimes would
+  lift the cap. `starlette` is no longer capped, because the cap blocked security fixes. The image moved
+  from Python 3.10 (end of life) to 3.12.
+- **FF-002: vulnerable Next.js.** Upgraded 15.2.4 to 15.5.31 and removed four unused packages, including
+  `next-pwa`. `frontend/Dockerfile` uses `npm ci`. Two moderate findings remain in
+  `@tailwindcss/typography`, which runs only at build time on this repository's own CSS.
+- **FF-003: `security-hardening` merged** (as a squash), with its gaps closed:
+  - Tag classifiers are stored as plain JSON weights instead of pickles. Existing training is reset on
+    upgrade, because reading the old format is unsafe; tags already assigned are kept.
+  - Articles stored by older versions are sanitized once on upgrade, and again after a restore.
+  - Digest links are escaped, and digests are sanitized on import. Inline styles are limited to the
+    properties the app uses. Inline raster `data:` images are kept.
+  - Proxied images are served with a sandboxing `Content-Security-Policy` and `nosniff`.
+  - Rate limits are shared by all clients instead of trusting IP headers.
+  - The private-address check now covers feeds, every redirect and shared address space, and the
+    connection is pinned to the checked address. Internal feeds need `PRIVATE_FEED_HOSTS`.
+- **FF-004: backup and restore.** A backup leaves out API keys; a restore keeps the ones already
+  configured. An upload is checked, staged and swapped in at the next start, and the previous database is
+  kept as `database.db.pre-restore-<time>` (delete these by hand).
 
 ---
 
 ## P1: data safety
-
-### FF-004: Backup fails, and restore silently does nothing
-*Reproduced.*
-- `GET /api/settings/backup` calls `backup_database()`, which does not exist (`main.py:4255`), so
-  it returns 500. Fixed on `security-hardening`.
-- Restore overwrites the database file but leaves the old write-ahead log. SQLite replays it, so
-  the UI reports success and the old data remains.
-
-**Fix:** take the branch's backup. For restore, stage the upload and swap it in at the next
-startup, before the engine opens. The backup contains API keys in plain text; say so in the UI.
-**Done when:** a test backs up, changes data, restores, restarts, and sees the original data.
 
 ### FF-005: Deletes leave orphans that attach to new articles and collections
 *Reproduced.* Deleting a subscription removes its articles but not their embeddings, vectors,
@@ -276,8 +237,9 @@ on the same article. Also, voting on an article without an embedding reports suc
 drops it and every write returns 403. `localhost` and HTTPS work. The `DEV_MODE` escape hatch is
 undocumented. By reading: the cookie expires after 24 hours, so a tab left open can hit the same
 error until its next read.
-**Fix:** set `Secure` from the forwarded protocol, or adopt the origin check planned on
-`security-hardening`.
+**Fix:** set `Secure` from the forwarded protocol, or replace the token with a check of
+`Sec-Fetch-Site` and `Origin`. For the second, first confirm that both headers survive the Next.js
+rewrite proxy.
 
 ---
 
@@ -377,8 +339,8 @@ UI edits. Use them only when nothing is saved, or show the fields as locked.
 
 ### FF-037: Container image and compose hardening
 *Read*, except as noted.
-- [ ] Python 3.10 reached end of life in October 2026
-- [ ] No root `.dockerignore`: a local build copies `.env`, `data/` and `.git` into the image
+- [x] Python 3.10 reached end of life in October 2026
+- [x] No root `.dockerignore`: builds copied `.git`, and locally `.env` and `data/`, into the image
 - [ ] The backend runs as root
 - [ ] No health checks, and `depends_on` does not wait for readiness
 - [ ] The embedding model is downloaded on first use and lost when the container is recreated
@@ -417,7 +379,7 @@ identity providers. The app must be safe without a proxy in front of it.
 
 **Order:** (1) sessions, local account, deny by default, feed tokens; (2) OIDC; (3) setup guides.
 Trusting identity headers from a proxy is left out: it is easy to misconfigure, and OIDC covers
-the same providers. The Cloudflare Access check planned on `security-hardening` stays optional.
+the same providers. Verifying the signed Cloudflare Access token is a possible optional extra.
 **Done when:** a test walks every registered route and confirms it rejects anonymous requests unless
 listed as public; login is tested end to end against real authentik and Authelia containers and
 one commercial provider; a user outside the allowlist is refused; restore does not revive old sessions.
@@ -428,8 +390,7 @@ empty response crashes the caller. Chat sends its history as one block of text i
 messages.
 
 ### FF-042: README and pipeline docs are wrong in places
-- [ ] Images: docs and `compose.yml.example` use `ghcr.io/jme-sds/...`, which could not be pulled
-      anonymously. CI publishes to `ghcr.io/jmepperson/...`, and only as `:main`, not `:latest`
+- [x] Image names pointed at another GitHub account; CI publishes to `ghcr.io/jmepperson/...` as `:main`
 - [ ] Quick start omits copying `compose.yml.example`, so `docker compose up` fails
 - [ ] `DEMO_MODE`, `DEMO_USER`, `DEMO_PASS` and `HF_TOKEN` are documented but not passed by the
       example compose file
@@ -458,10 +419,10 @@ frontend build and a container start check; publish only after they pass. Add ve
 something to roll back to, and Dependabot or Renovate.
 
 ### FF-043: Repository hygiene and dead code (P3)
-- [ ] `__pycache__/*.pyc` and `frontend/next-env.d.ts` are tracked
-- [ ] `.gitignore` anchors `/.next/` to the root, so `frontend/.next/` shows as untracked
-- [ ] Unused Python packages: `gradio_client`, `Jinja2`. Imported but undeclared: `numpy`, `joblib`
-- [ ] Unused npm packages: `next-pwa`, `clsx`, `tailwind-merge`, `class-variance-authority`
+- [x] `__pycache__/*.pyc` and `frontend/next-env.d.ts` are tracked
+- [x] `.gitignore` anchors `/.next/` to the root, so `frontend/.next/` shows as untracked
+- [x] Unused Python packages: `gradio_client`, `Jinja2`. Imported but undeclared: `numpy`, `joblib`
+- [x] Unused npm packages: `next-pwa`, `clsx`, `tailwind-merge`, `class-variance-authority`
 - [ ] Dead code: `PersonalTag` and `ArticlePersonalTag` tables, `heuristic_tag`, HTMX leftovers,
       the `/status.json` client (no such route), a duplicate `getCsrfToken` in `store.ts`
 
@@ -469,12 +430,17 @@ something to roll back to, and Dependabot or Renovate.
 Models, migration, sync, NLP, digests, chat and roughly 80 routes share one file. Split it by area
 once tests exist, not before.
 
+### FF-045: The article parser can reach the internal network (P2)
+*Read.* The backend checks an article's address before asking the Mercury parser to fetch it, but the
+parser looks the name up again and follows redirects itself, so those checks do not bind it.
+**Fix:** have the backend fetch the page through `_fetch_guarded` and extract the text itself, or put the
+parser on a network that can reach only the internet.
+
 ---
 
 ## Decisions needed
 
-1. **Internal feeds (FF-003):** should feeds on private addresses be allowed?
-2. **Collection categories (FF-035):** keep or drop?
-3. **Favorites (FF-005):** keep favorited articles when their feed is deleted?
+1. **Collection categories (FF-035):** keep or drop?
+2. **Favorites (FF-005):** keep favorited articles when their feed is deleted?
 
 **Decided 2026-12-29:** rebuild offline mode (FF-024); add a built-in login with SSO (FF-038).

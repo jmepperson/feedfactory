@@ -502,7 +502,7 @@ export default function SettingsPage() {
   const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!confirm("This will overwrite your database. Continue?")) return;
+    if (!confirm("This will replace your database at the next restart. Continue?")) return;
     try {
       const result = await settings.restore(file);
       alert(result.message);
@@ -1176,7 +1176,7 @@ export default function SettingsPage() {
                 </button>
               </div>
               <input ref={restoreInputRef} type="file" accept=".db" className="hidden" onChange={handleRestore} />
-              <p className="text-xs text-muted">Restoring a backup will overwrite the current database and requires a container restart.</p>
+              <p className="text-xs text-muted">Backups do not include API keys. A restored backup replaces the current database the next time the backend container restarts.</p>
             </Section>
           )}
         </div>

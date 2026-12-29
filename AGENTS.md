@@ -16,7 +16,7 @@ file, so this is the only place to edit.
    working exploit steps for an unpatched vulnerability.
 3. **Pushing to `main` publishes images.** CI builds and pushes `:main` with no tests in front
    of it. Work on a branch.
-4. **Do not rebuild or deploy the backend image until FF-001 is fixed** (see below).
+4. **Never load pickles (including `joblib`) from the database.** It can come from an uploaded backup.
 
 ## What this is
 
@@ -49,9 +49,11 @@ Runtime data lives in `/app/data` (hard-coded): `database.db`, and `feeds/<slug>
 ```bash
 # Backend. Run from the repo root (it mounts ./static) and /app/data must be writable.
 sudo mkdir -p /app/data && sudo chown "$USER" /app/data
-pip install -r requirements.txt "sqlmodel<0.0.45"     # the cap works around FF-001
-python -m spacy download en_core_web_sm
+pip install -r requirements.txt                       # Python 3.12
 uvicorn main:app --reload --port 8000
+
+# Dependencies: edit requirements.in, then regenerate the lock file.
+scripts/lock.sh                                       # add --upgrade to move all pins
 
 # Frontend. BACKEND_URL is required locally; the default is the Docker hostname.
 cd frontend
@@ -90,7 +92,8 @@ cluster, retrieve history, two LLM calls per cluster, write XML. `sync_all_feeds
 imports that XML into `CachedArticle` under the "AI Digest" category.
 
 **Migrations.** `upgrade_db_schema()` runs on every start and adds missing columns **without
-defaults**, so existing rows get `NULL`. When you add a column, add a backfill in Pass 3.
+defaults**, so existing rows get `NULL`. When you add a column, add a backfill in Pass 3. If you make
+the HTML sanitizer stricter, raise `CONTENT_VERSION` so stored articles are cleaned again.
 
 **Deleting.** Foreign keys are not enforced and SQLite reuses row ids. Deleting an article or
 collection means deleting its dependent and `vec_*` rows by hand.
@@ -109,6 +112,7 @@ assume a proxy protects the app: treat every endpoint as reachable by anyone who
   timestamps from `feedparser` are UTC: convert with `calendar.timegm`, not `time.mktime`.
 - Feed content, scraped pages and LLM output are untrusted. Sanitize HTML on the server
   before it is stored or returned; the frontend renders it with `dangerouslySetInnerHTML`.
+- Fetch any URL that comes from a user, feed or page with `_fetch_guarded()`, never plain `requests`.
 - Escape everything interpolated into XML or HTML, including URLs in attributes.
 - Bind SQL values as parameters. Only integers you have cast may be formatted into a query.
 - The reader page mounts its mobile and desktop trees together and hides one with CSS.

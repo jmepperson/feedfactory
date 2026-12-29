@@ -1,11 +1,12 @@
 services:
   feedfactory:
-    image: ghcr.io/jme-sds/feedfactory:main
+    image: ghcr.io/jmepperson/feedfactory:main
     container_name: feedfactory
     restart: unless-stopped
     environment:
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL}
+      - PRIVATE_FEED_HOSTS=${PRIVATE_FEED_HOSTS:-}
       - TZ=America/New_York
     expose:
       - "8000"
@@ -13,7 +14,7 @@ services:
       - ./data:/app/data  # Persist the SQLite DB and XML files
 
   frontend:
-    image: ghcr.io/jme-sds/feedfactory-frontend:main
+    image: ghcr.io/jmepperson/feedfactory-frontend:main
     container_name: feedfactory_frontend
     restart: unless-stopped
     environment:
