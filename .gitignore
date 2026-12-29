@@ -4,7 +4,7 @@ tailscale-data
 .backup
 compose.yml
 # Dependencies
-/node_modules
+node_modules/
 frontend/node_modules/
 /.pnp
 .pnp.js
@@ -13,7 +13,7 @@ frontend/node_modules/
 /coverage
 
 # Next.js build output
-/.next/
+.next/
 /out/
 
 # Production
@@ -43,3 +43,6 @@ next-env.d.ts
 # Local agent + scratch
 .claude/
 test.db
+
+# Python
+__pycache__/
