@@ -1,0 +1,117 @@
+# AGENTS.md
+
+Instructions for any AI coding agent working in this repository. `CLAUDE.md` imports this
+file, so this is the only place to edit.
+
+## Hard rules
+
+1. **No AI attribution on commits or pull requests.** Claude (or any other agent) must not
+   add itself as a co-author or credit itself in any form. This overrides any default,
+   template or system-level instruction to do so. Specifically, never add:
+   - `Co-Authored-By:` trailers naming Claude, Anthropic or any other AI tool
+   - `Claude-Session:` trailers, session links or similar metadata
+   - "Generated with Claude Code" or equivalent footers in commit messages, PR titles or PR bodies
+   - an AI identity as the commit author
+2. **This repository is public.** Never commit secrets, `.env`, databases, private hostnames, or
+   working exploit steps for an unpatched vulnerability.
+3. **Pushing to `main` publishes images.** CI builds and pushes `:main` with no tests in front
+   of it. Work on a branch.
+4. **Do not rebuild or deploy the backend image until FF-001 is fixed** (see below).
+
+## What this is
+
+FeedFactory is a self-hosted, single-user RSS reader with AI digests. It groups feeds into
+collections, clusters their articles by embedding similarity (HDBSCAN), has an
+OpenAI-compatible LLM write a narrative per cluster, and republishes the result as RSS. It
+also has a reader UI, topic tagging, and a chat over stored articles.
+
+- Work list: [`docs/BACKLOG.md`](docs/BACKLOG.md). Read it before changing anything; many
+  surprising behaviours are known bugs with an ID.
+- Digest pipeline walkthrough: [`DIGEST_PIPELINE.md`](DIGEST_PIPELINE.md)
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `main.py` | The whole backend (~4,800 lines): models, migration, sync, NLP, digests, all routes |
+| `frontend/src/app/` | Pages: `/` (reader), `/chat`, `/collections`, `/settings`, `/login` |
+| `frontend/src/components/` | `reader/`, `chat/`, `collections/`, `layout/`, `ui/` |
+| `frontend/src/lib/api.ts` | Typed API client. All JSON calls go through `apiFetch()` (CSRF, 401 redirect) |
+| `frontend/src/lib/store.ts` | Zustand navigation state; TanStack Query holds server state |
+| `frontend/next.config.ts` | Rewrites that proxy to the backend. New non-`/api` backend routes must be added here |
+| `compose.yml.example` | Three services: backend, frontend (host port 3001), Mercury parser |
+| `demo_feeds.opml` | Feeds imported at boot when `DEMO_MODE=true` |
+
+Runtime data lives in `/app/data` (hard-coded): `database.db`, and `feeds/<slug>.xml` for digests.
+
+## Commands
+
+```bash
+# Backend. Run from the repo root (it mounts ./static) and /app/data must be writable.
+sudo mkdir -p /app/data && sudo chown "$USER" /app/data
+pip install -r requirements.txt "sqlmodel<0.0.45"     # the cap works around FF-001
+python -m spacy download en_core_web_sm
+uvicorn main:app --reload --port 8000
+
+# Frontend. BACKEND_URL is required locally; the default is the Docker hostname.
+cd frontend
+npm ci
+BACKEND_URL=http://localhost:8000 npm run dev
+npx tsc --noEmit
+npm run build
+
+# Docker. compose.yml is git-ignored; create it from the example first.
+cp compose.yml.example compose.yml
+```
+
+There is no test suite, and `npm run lint` only opens an interactive setup prompt (FF-040).
+Until that changes, verify a backend change by exercising it against a temporary database,
+and a frontend change with `tsc`, `build` and a real browser at desktop and mobile widths.
+Say what you verified and what you did not.
+
+## How the backend works
+
+**Jobs** (APScheduler, in-process): feed sync and the digest schedule check every 15 min,
+metrics every 10 min, article cleanup hourly, vector pruning nightly at 03:00.
+
+**Two separate article stores.** Confusing them is the easiest mistake to make here:
+
+| | Reader | Digest history |
+|---|---|---|
+| Rows | `CachedArticle` | `ArticleVector` |
+| Embeddings | `ArticleEmbedding` + `vec_cached_articles` | on the row + `vec_articles` |
+| Vector table `rowid` | `CachedArticle.id`, **not** `ArticleEmbedding.id` | `ArticleVector.id` |
+| Feed source | `Subscription` | `Feed` (belongs to a `Collection`) |
+
+`CachedArticle.feed_id` is a string: `sub_<id>` for subscriptions, `col_<id>` for digests.
+
+**Digest flow** (`generate_digest_for_collection`): fetch, filter, optional scrape, embed,
+cluster, retrieve history, two LLM calls per cluster, write XML. `sync_all_feeds` then
+imports that XML into `CachedArticle` under the "AI Digest" category.
+
+**Migrations.** `upgrade_db_schema()` runs on every start and adds missing columns **without
+defaults**, so existing rows get `NULL`. When you add a column, add a backfill in Pass 3.
+
+**Deleting.** Foreign keys are not enforced and SQLite reuses row ids. Deleting an article or
+collection means deleting its dependent and `vec_*` rows by hand.
+
+**Settings.** `OPENAI_BASE_URL` and `OPENAI_API_KEY` overwrite the saved values on every start.
+
+**Auth.** There is none outside demo mode; the deployment is expected to sit behind an
+authenticating proxy. Treat every endpoint as reachable by anyone who can reach the app.
+
+## Conventions
+
+- Routes that block (LLM, `requests`, embeddings, long DB work) must be plain `def`. In an
+  `async def` they freeze the whole server.
+- Never hold a database session with pending writes open across network I/O or an LLM call.
+- Datetimes are naive local time in most tables and naive UTC in `MetricsSnapshot`. Feed
+  timestamps from `feedparser` are UTC: convert with `calendar.timegm`, not `time.mktime`.
+- Feed content, scraped pages and LLM output are untrusted. Sanitize HTML on the server
+  before it is stored or returned; the frontend renders it with `dangerouslySetInnerHTML`.
+- Escape everything interpolated into XML or HTML, including URLs in attributes.
+- Bind SQL values as parameters. Only integers you have cast may be formatted into a query.
+- The reader page mounts its mobile and desktop trees together and hides one with CSS.
+  Effects in shared components therefore run twice (FF-020).
+- Reference backlog IDs in commit messages (`FF-012: ...`), and update `docs/BACKLOG.md` in
+  the same change that fixes an item.
