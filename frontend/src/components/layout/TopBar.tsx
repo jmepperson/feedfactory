@@ -4,8 +4,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, useRef } from "react";
-import { BookOpen, Layers, Settings, MessageSquare, MoreVertical, RefreshCw, Plus, Upload, Download, X, Tag } from "lucide-react";
-import { articles, subscriptions, categories } from "@/lib/api";
+import { BookOpen, Layers, Settings, MessageSquare, MoreVertical, RefreshCw, Plus, Upload, Download, X, Tag, LogOut } from "lucide-react";
+import { auth, articles, subscriptions, categories } from "@/lib/api";
 import { useQueryClient, useQuery } from "@tanstack/react-query";
 import { useReaderStore } from "@/lib/store";
 
@@ -26,6 +26,17 @@ export default function TopBar() {
     queryKey: ["categories"],
     queryFn: () => categories.list(),
   });
+
+  const { data: authStatus } = useQuery({ queryKey: ["auth-status"], queryFn: auth.status });
+
+  const handleSignOut = async () => {
+    try {
+      await auth.logout();
+      window.location.replace("/login"); // a full page load, so nothing stays in memory
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
 
   const nav = [
     { href: "/", label: "Reader", Icon: BookOpen },
@@ -179,6 +190,14 @@ export default function TopBar() {
               >
                 <RefreshCw size={15} /> Force Sync All
               </button>
+              {authStatus?.enabled && (
+                <button
+                  onClick={handleSignOut}
+                  className="flex items-center gap-2 w-full px-3 py-2 text-sm text-left hover:bg-white/8 transition-colors"
+                >
+                  <LogOut size={15} /> Sign Out
+                </button>
+              )}
             </div>
           )}
         </div>

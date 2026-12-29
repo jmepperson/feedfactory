@@ -22,7 +22,7 @@ trap cleanup EXIT
 
 check() {  # path, expected text
   for _ in $(seq 60); do
-    if curl --silent --fail --max-time 5 "$base$1" | grep --quiet "$2"; then echo "ok $1"; return; fi
+    if curl --silent --fail --cookie "$work/cookies" --max-time 5 "$base$1" | grep --quiet "$2"; then echo "ok $1"; return; fi
     sleep 2
   done
   echo "FAILED $1: did not find '$2'"
@@ -34,6 +34,20 @@ docker build --tag ghcr.io/jmepperson/feedfactory-frontend:main frontend
 
 export OPENAI_API_KEY=unused OPENAI_BASE_URL=http://localhost/v1
 compose up --detach --pull missing
+check /api/auth/status '"setup_required":true'
+
+anonymous=$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/api/categories")
+if [ "$anonymous" != 401 ]; then echo "FAILED: /api/categories answered $anonymous without a login"; exit 1; fi
+echo "ok login required"
+
+code=$(compose logs feedfactory | sed -n 's/.*setup code: //p' | tail -1)
+curl --silent --fail --cookie-jar "$work/cookies" "$base/api/auth/status" >/dev/null
+csrf=$(awk '$6 == "csrf_token" { print $7 }' "$work/cookies")
+curl --silent --show-error --fail --cookie "$work/cookies" --cookie-jar "$work/cookies" \
+  --header "X-CSRF-Token: $csrf" --header "Content-Type: application/json" \
+  --data "{\"code\": \"$code\", \"username\": \"smoke\", \"password\": \"smoke-test-only\"}" "$base/api/auth/setup" >/dev/null
+echo "ok account created"
+
 check /api/categories "AI Digest"
 check / "Feed Factory"
 check /settings "Feed Factory"

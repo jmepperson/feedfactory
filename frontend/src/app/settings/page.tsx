@@ -4,10 +4,9 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { settings, topicTags as topicTagsApi, type Settings, type TopicTag } from "@/lib/api";
 import TopBar from "@/components/layout/TopBar";
 import BottomNav from "@/components/layout/BottomNav";
+import LoginSettings from "@/components/settings/LoginSettings";
 import { ChevronDown, ChevronRight, Check, Zap, Upload, Plus, Trash2, RefreshCw, Tag, Database, Activity, Cpu, HardDrive } from "lucide-react";
 import { useState, useRef, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
-import { auth } from "@/lib/api";
 
 function StatCard({ label, value, icon }: { label: string; value: string; icon?: React.ReactNode }) {
   return (
@@ -342,7 +341,6 @@ function Section({
 
 export default function SettingsPage() {
   const qc = useQueryClient();
-  const router = useRouter();
   const [openSection, setOpenSection] = useState<string>("");
   type CustomColors = { background: string; surface: string; border: string; primary: string; muted: string; fg: string };
   const DEFAULT_CUSTOM_COLORS: CustomColors = { background: "#141414", surface: "#1e1e1e", border: "#333333", primary: "#1095c1", muted: "#888888", fg: "#ffffff" };
@@ -357,12 +355,6 @@ export default function SettingsPage() {
   const [reembedding, setReembedding] = useState(false);
   const [reembedProgress, setReembedProgress] = useState<{ processed: number; total: number } | null>(null);
   const restoreInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    auth.status().then((s) => {
-      if (s.demo_mode && !s.authenticated) router.replace("/login");
-    }).catch(() => {});
-  }, [router]);
 
   const { data: currentSettings, isLoading } = useQuery({
     queryKey: ["settings"],
@@ -1164,6 +1156,10 @@ export default function SettingsPage() {
           {/* Topic Tags */}
           <TopicTagsSection openSection={openSection} setOpenSection={setOpenSection} />
 
+          <Section id="login" title="Login & Security" openSection={openSection} setOpenSection={setOpenSection}>
+            <LoginSettings />
+          </Section>
+
           {/* Backup & Restore */}
           {!demoMode && (
             <Section id="backup" title="Data Backup & Restore" openSection={openSection} setOpenSection={setOpenSection}>
@@ -1176,7 +1172,7 @@ export default function SettingsPage() {
                 </button>
               </div>
               <input ref={restoreInputRef} type="file" accept=".db" className="hidden" onChange={handleRestore} />
-              <p className="text-xs text-muted">Backups do not include API keys. A restored backup replaces the current database the next time the backend container restarts.</p>
+              <p className="text-xs text-muted">Backups do not include API keys or your login. A restored backup replaces the current database the next time the backend container restarts.</p>
             </Section>
           )}
         </div>

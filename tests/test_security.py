@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
-from conftest import item
+from conftest import item, make_client
 
 PNG = "data:image/png;base64,iVBORw0KGgo="
 
@@ -142,13 +142,17 @@ def test_rate_limit_cannot_be_avoided_with_forged_headers(client):
     assert codes == [200] * 12 + [429]
 
 
-def test_demo_mode_blocks_sensitive_routes(app, client, monkeypatch):
+def test_demo_mode_blocks_sensitive_routes(app, use_auth, monkeypatch):
+    use_auth(DEMO_MODE="true", DEMO_PASS="shown")
     monkeypatch.setattr(app, "DEMO_MODE", True)
+    client = make_client(app, signed_in=False)
     assert client.get("/api/settings").status_code == 401
-    client.cookies.set("demo_token", app._DEMO_TOKEN)
+    assert client.post("/api/auth/login", json={"username": "demo", "password": "wrong"}).status_code == 403
+    assert client.post("/api/auth/login", json={"username": "demo", "password": "shown"}).status_code == 200
     assert client.get("/api/settings").status_code == 200
     assert client.get("/api/settings/backup").status_code == 403
     assert client.post("/api/settings/restore", files={"file": ("x.db", b"x")}).status_code == 403
+    assert client.post("/api/auth/feed-token").status_code == 403
 
 
 # --- Classifier storage ---

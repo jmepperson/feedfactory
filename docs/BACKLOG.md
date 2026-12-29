@@ -16,7 +16,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 
 1. ~~**Make it buildable and patched:** FF-001, FF-002, FF-003~~ (done)
 2. ~~**Safety net:** FF-040, FF-041~~ (done)
-3. **Login:** FF-038, with FF-022. Move it ahead of step 2 if the app turns out to be exposed
+3. ~~**Login:** FF-038, with FF-022~~ (done)
 4. **Stop losing data:** FF-005 to FF-008
 5. **Digests you can trust:** FF-009 to FF-014
 6. **Responsiveness:** FF-015 to FF-017
@@ -49,7 +49,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-019 | P1 | M | Retention does not stick: old articles return |
 | FF-020 | P1 | M | Articles are marked read after 3 seconds |
 | FF-021 | P1 | S | Topic tags learn to match everything |
-| FF-022 | P1 | S | Every change fails over plain HTTP on a LAN |
+| FF-022 | done | | Every change fails over plain HTTP on a LAN |
 | FF-023 | P2 | S | Favorites view is broken |
 | FF-024 | P2 | L | Rebuild offline mode |
 | FF-025 | P2 | S | One bad feed entry drops the rest of the feed |
@@ -65,7 +65,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-035 | P2 | S | Collection category is saved, then wiped |
 | FF-036 | P2 | S | Environment variables override the Settings page |
 | FF-037 | P2 | M | Container image and compose hardening |
-| FF-038 | P1 | L | Built-in login and single sign-on |
+| FF-038 | done | | Built-in login and single sign-on |
 | FF-039 | P2 | S | LLM request compatibility |
 | FF-040 | done | | No tests and no working linter |
 | FF-041 | done | | CI publishes without checking anything |
@@ -73,6 +73,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-043 | P3 | S | Repository hygiene and dead code |
 | FF-044 | P3 | L | Split up `main.py` |
 | FF-045 | P2 | S | The article parser can reach the internal network |
+| FF-046 | P3 | S | Dependabot cannot update the Python packages |
 
 ---
 
@@ -99,6 +100,14 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 - **FF-004: backup and restore.** A backup leaves out API keys; a restore keeps the ones already
   configured. An upload is checked, staged and swapped in at the next start, and the previous database is
   kept as `database.db.pre-restore-<time>` (delete these by hand).
+- **FF-022: changes failed over plain HTTP.** Cookies are `Secure` only when the browser is on HTTPS, taken
+  from `PUBLIC_URL` or the forwarded protocol. The CSRF cookie no longer expires after a day.
+- **FF-038: login and single sign-on** (`auth.py`, [`SSO.md`](SSO.md)). Every backend route needs a session
+  unless it is listed as public, and a test walks all routes to check. Local account with a setup code from
+  the server log, OpenID Connect with a required list of who may enter, secret addresses for digest feeds,
+  and demo mode on the same sessions. Login data is in its own file, so backups never contain it and a
+  restore cannot revive a session. Tested in a browser against real Authelia, authentik and Keycloak.
+  **Not tested:** a commercial provider. Left out: identity headers from a proxy, SAML, separate data per user.
 - **FF-040: tests and linting.** `pytest` covers the fixes above, and the open bugs marked `@known_bug`
   have a test that fails until they are fixed. `ruff` and ESLint report real mistakes only. Not covered:
   the frontend has no automated tests, and four `react-hooks/exhaustive-deps` warnings are tolerated.
@@ -237,15 +246,6 @@ texts. The "personalized" threshold counts positives only.
 **Fix:** require negatives too (or sample untagged articles as negatives), and ignore repeat votes
 on the same article. Also, voting on an article without an embedding reports success but does nothing.
 
-### FF-022: Every change fails over plain HTTP on a LAN
-*Reproduced in Chromium.* The CSRF cookie is always `Secure`, so at `http://<host>:3001` the browser
-drops it and every write returns 403. `localhost` and HTTPS work. The `DEV_MODE` escape hatch is
-undocumented. By reading: the cookie expires after 24 hours, so a tab left open can hit the same
-error until its next read.
-**Fix:** set `Secure` from the forwarded protocol, or replace the token with a check of
-`Sec-Fetch-Site` and `Origin`. For the second, first confirm that both headers survive the Next.js
-rewrite proxy.
-
 ---
 
 ## P2
@@ -352,43 +352,6 @@ UI edits. Use them only when nothing is saved, or show the fields as locked.
 - [ ] The parser image is unpinned (`latest`)
 - [ ] `BACKEND_URL` is fixed when the frontend is built; the runtime value is ignored (*reproduced*)
 
-### FF-038: Built-in login and single sign-on (P1)
-*Read.* Outside demo mode there is no login, so anyone who can reach the port has full control.
-**Decided 2026-12-29:** add a login, with SSO for self-hosted (authentik, Authelia) and commercial
-identity providers. The app must be safe without a proxy in front of it.
-
-**Proposed design**
-- **SSO through OpenID Connect**, authorization code flow with PKCE, configured from the issuer's
-  discovery URL. One implementation covers authentik, Authelia, Keycloak, Entra ID, Okta, Auth0 and
-  Google. Use a maintained library (e.g. Authlib). SAML is out of scope.
-- **Local account** for installs without an identity provider: one user, Argon2 password hash, login
-  rate limiting, and a command-line password reset. Can be disabled once SSO works.
-- **Still single-user.** SSO decides who may enter; everyone allowed in shares the same data. Separate
-  per-user data would be a much larger project.
-- **Explicit allowlist** of subjects, verified emails or groups. Refuse to start SSO without one:
-  otherwise, with a public provider such as Google, anyone with an account could sign in.
-- **Server-side sessions:** random ID in an `HttpOnly`, `SameSite=Lax` cookie, stored hashed, with
-  expiry and logout. `Secure` follows the public URL (see FF-022).
-- **Deny by default.** Every backend route needs a session except a short list: login, callback,
-  health check and the manifest.
-- **Digest RSS** (`/feeds/*.xml`) is fetched by feed readers that cannot log in. Use a secret,
-  revocable token in the URL. Existing subscribers must update their URLs; mention it in release notes.
-- **Configuration by environment variable:** issuer, client ID, client secret, allowlist and
-  `PUBLIC_URL` (needed for the callback, also used by FF-013). The secret stays out of the database
-  because backups include it.
-- **Upgrade path:** an install with no login configured shows a setup page that requires a one-time
-  code from the server log, so a stranger cannot claim it first. `AUTH_MODE=none` is an explicit
-  opt-out for deployments behind a proxy, and logs a warning at startup.
-- Rebuild the demo login on the same sessions; its cookie is currently a fixed value derived from the
-  demo credentials.
-
-**Order:** (1) sessions, local account, deny by default, feed tokens; (2) OIDC; (3) setup guides.
-Trusting identity headers from a proxy is left out: it is easy to misconfigure, and OIDC covers
-the same providers. Verifying the signed Cloudflare Access token is a possible optional extra.
-**Done when:** a test walks every registered route and confirms it rejects anonymous requests unless
-listed as public; login is tested end to end against real authentik and Authelia containers and
-one commercial provider; a user outside the allowlist is refused; restore does not revive old sessions.
-
 ### FF-039: LLM request compatibility
 *Read.* Requests always send `max_tokens` and `temperature`, which some newer models reject, and an
 empty response crashes the caller. Chat sends its history as one block of text instead of separate
@@ -399,7 +362,6 @@ messages.
 - [ ] Quick start omits copying `compose.yml.example`, so `docker compose up` fails
 - [ ] `DEMO_MODE`, `DEMO_USER`, `DEMO_PASS` and `HF_TOKEN` are documented but not passed by the
       example compose file
-- [ ] Say that there is no login yet and the app must not be exposed directly (until FF-038)
 - [ ] Offline reading is advertised but does not work (until FF-024)
 - [ ] `HF_TOKEN` is the fallback LLM key, not a model download token
 - [ ] The demo account is described as read-only; it is not
@@ -430,6 +392,12 @@ parser looks the name up again and follows redirects itself, so those checks do 
 **Fix:** have the backend fetch the page through `_fetch_guarded` and extract the text itself, or put the
 parser on a network that can reach only the internet.
 
+### FF-046: Dependabot cannot update the Python packages (P3)
+*Seen in its first run.* The npm, Docker and Actions updates work, but the Python job fails with a 401 when
+it downloads the spaCy model named by URL in `requirements.in`. Until it is fixed, run
+`scripts/lock.sh --upgrade` by hand. **Fix:** move the model out of `requirements.in`, for example into its
+own `Dockerfile` step with a pinned checksum.
+
 ---
 
 ## Decisions needed
@@ -437,4 +405,4 @@ parser on a network that can reach only the internet.
 1. **Collection categories (FF-035):** keep or drop?
 2. **Favorites (FF-005):** keep favorited articles when their feed is deleted?
 
-**Decided 2026-12-29:** rebuild offline mode (FF-024); add a built-in login with SSO (FF-038).
+**Decided 2026-12-29:** rebuild offline mode (FF-024).

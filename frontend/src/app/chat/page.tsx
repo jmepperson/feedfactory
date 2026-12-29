@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { auth, chat } from "@/lib/api";
+import { chat } from "@/lib/api";
 import { useChatStore } from "@/lib/store";
 import TopBar from "@/components/layout/TopBar";
 import BottomNav from "@/components/layout/BottomNav";
@@ -12,7 +11,6 @@ import ChatPanel from "@/components/chat/ChatPanel";
 import ChatArticlePanel from "@/components/chat/ChatArticlePanel";
 
 export default function ChatPage() {
-  const router = useRouter();
   const qc = useQueryClient();
   const rootRef = useRef<HTMLDivElement>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -82,15 +80,6 @@ export default function ChatPage() {
     chatMobileView,
     chatViewingArticle,
   } = useChatStore();
-
-  // Auth check
-  useEffect(() => {
-    auth.status().then((s) => {
-      if (s.demo_mode && !s.authenticated) {
-        router.replace("/login");
-      }
-    }).catch(() => {});
-  }, [router]);
 
   const { data: conversations = [], isLoading } = useQuery({
     queryKey: ["chat-conversations"],

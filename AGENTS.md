@@ -32,9 +32,10 @@ also has a reader UI, topic tagging, and a chat over stored articles.
 
 | Path | Contents |
 |---|---|
-| `main.py` | The whole backend (~4,800 lines): models, migration, sync, NLP, digests, all routes |
-| `frontend/src/app/` | Pages: `/` (reader), `/chat`, `/collections`, `/settings`, `/login` |
-| `frontend/src/components/` | `reader/`, `chat/`, `collections/`, `layout/`, `ui/` |
+| `main.py` | Most of the backend (~4,800 lines): models, migration, sync, NLP, digests, routes |
+| `auth.py` | Login: configuration, sessions, local account, OpenID Connect, `/api/auth/*`, access middleware |
+| `frontend/src/app/` | Pages: `/` (reader), `/chat`, `/collections`, `/settings`, `/login` (also first-time setup) |
+| `frontend/src/components/` | `reader/`, `chat/`, `collections/`, `settings/`, `layout/`, `ui/` |
 | `frontend/src/lib/api.ts` | Typed API client. All JSON calls go through `apiFetch()` (CSRF, 401 redirect) |
 | `frontend/src/lib/store.ts` | Zustand navigation state; TanStack Query holds server state |
 | `frontend/next.config.ts` | Rewrites that proxy to the backend. New non-`/api` backend routes must be added here |
@@ -43,14 +44,15 @@ also has a reader UI, topic tagging, and a chat over stored articles.
 | `scripts/` | `lock.sh` regenerates `requirements.txt`; `smoke-test.sh` builds and starts the containers |
 | `demo_feeds.opml` | Feeds imported at boot when `DEMO_MODE=true` |
 
-Runtime data lives in `/app/data`, or `DATA_DIR` if set: `database.db`, and `feeds/<slug>.xml` for digests.
+Runtime data lives in `/app/data`, or `DATA_DIR` if set: `database.db`, `auth.db` (login data, never in
+backups), and `feeds/<slug>.xml` for digests.
 
 ## Commands
 
 ```bash
 # Backend. Run from the repo root (it mounts ./static). Python 3.12.
 pip install -r requirements-dev.txt
-mkdir -p data && DATA_DIR=./data uvicorn main:app --reload --port 8000
+mkdir -p data && DATA_DIR=./data uvicorn main:app --reload --port 8000   # prints the setup code
 ruff check .
 pytest                                                # about 10 seconds, no network
 
@@ -106,8 +108,11 @@ collection means deleting its dependent and `vec_*` rows by hand.
 
 **Settings.** `OPENAI_BASE_URL` and `OPENAI_API_KEY` overwrite the saved values on every start.
 
-**Auth.** There is none outside demo mode. A built-in login with SSO is planned (FF-038). Do not
-assume a proxy protects the app: treat every endpoint as reachable by anyone who can reach it.
+**Auth.** `AuthMiddleware` refuses every request without a session. Routes that must work without one are
+listed in `PUBLIC_ROUTES` in `auth.py`; think hard before adding to it. `/feeds/*` also accepts a secret
+token. Wrong credentials answer 403, because the frontend treats any 401 as "signed out" and redirects.
+Tests get a signed-in `client`; use `make_client(app, signed_in=False)` for an anonymous one. Setup guides
+are in [`docs/SSO.md`](docs/SSO.md).
 
 ## Conventions
 

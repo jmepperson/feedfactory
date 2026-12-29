@@ -216,10 +216,20 @@ export interface Settings {
 }
 
 export interface AuthStatus {
-  demo_mode: boolean;
+  enabled: boolean;
   authenticated: boolean;
+  user: { method: "password" | "oidc" | "demo"; name: string } | null;
+  setup_required: boolean;
+  password_login: boolean;
+  sso_name: string | null;
+  demo_mode: boolean;
   demo_user?: string;
   demo_pass?: string;
+}
+
+interface FeedAccess {
+  token: string | null;
+  public_url: string | null;
 }
 
 export interface StatusEntry {
@@ -236,7 +246,24 @@ export const auth = {
       method: "POST",
       body: JSON.stringify({ username, password }),
     }),
+  setup: (code: string, username: string, password: string) =>
+    apiFetch<{ ok: boolean }>("/api/auth/setup", {
+      method: "POST",
+      body: JSON.stringify({ code, username, password }),
+    }),
   logout: () => apiFetch<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  logoutOthers: () => apiFetch<{ ok: boolean }>("/api/auth/logout-others", { method: "POST" }),
+  changePassword: (current_password: string, new_password: string) =>
+    apiFetch<{ ok: boolean }>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+  newFeedToken: () => apiFetch<FeedAccess>("/api/auth/feed-token", { method: "POST" }),
+  /** The address of a digest for other feed readers, which cannot sign in. */
+  digestFeedUrl: async (slug: string) => {
+    const { token, public_url } = await apiFetch<FeedAccess>("/api/auth/feed-token");
+    return `${public_url || window.location.origin}/feeds/${slug}.xml${token ? `?token=${token}` : ""}`;
+  },
 };
 
 // --- Categories ---

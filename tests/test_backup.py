@@ -22,10 +22,10 @@ def start(app, monkeypatch):
 
     def run():
         stop()
-        client = make_client(app)
-        client.__enter__()
-        running.append(client)
-        return client
+        with_startup = make_client(app, signed_in=False)
+        with_startup.__enter__()
+        running.append(with_startup)
+        return make_client(app)
 
     yield run
     stop()
@@ -61,6 +61,7 @@ def test_backup_and_restore(start, tmp_path):
     client.post("/api/categories", json={"name": "Before"})
     backup = client.get("/api/settings/backup").content
     assert b"SECRET-KEY" not in backup
+    assert b"argon2" not in backup, "backups contain no login data"
 
     client.post("/api/categories", json={"name": "After"})
     assert upload(client, backup).status_code == 200

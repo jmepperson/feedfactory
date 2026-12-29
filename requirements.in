@@ -6,6 +6,8 @@ uvicorn[standard]
 sqlmodel<0.0.45  # 0.0.45+ rejects naive datetimes, which every model uses (FF-001)
 requests
 urllib3
+argon2-cffi
+pyjwt[crypto]
 openai
 beautifulsoup4
 nh3

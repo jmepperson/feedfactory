@@ -23,7 +23,10 @@ import pytest
 
 DATA_DIR = tempfile.mkdtemp(prefix="feedfactory-tests-")
 os.environ["DATA_DIR"] = DATA_DIR
-for _name in ("DEMO_MODE", "DEV_MODE", "OPENAI_API_KEY", "OPENAI_BASE_URL", "PRIVATE_FEED_HOSTS"):
+for _name in [n for n in os.environ if n.startswith("OIDC_")] + [
+    "AUTH_MODE", "PASSWORD_LOGIN", "PUBLIC_URL", "SESSION_DAYS", "DEMO_MODE",
+    "OPENAI_API_KEY", "OPENAI_BASE_URL", "PRIVATE_FEED_HOSTS",
+]:
     os.environ.pop(_name, None)
 # The SSRF tests need direct connections, not a proxy that resolves names itself.
 for _name in ("http_proxy", "https_proxy", "all_proxy"):
@@ -58,6 +61,7 @@ _stub = types.ModuleType("sentence_transformers")
 _stub.SentenceTransformer = FakeSentenceTransformer
 sys.modules["sentence_transformers"] = _stub
 
+import auth as auth_module  # noqa: E402
 import main as app_module  # noqa: E402
 
 logging.getLogger("FeedFactory").setLevel(logging.CRITICAL)
@@ -92,10 +96,11 @@ def clear_caches():
 
 
 @pytest.fixture
-def app(monkeypatch):
+def app(monkeypatch, use_auth):
     """The main module with an empty, initialized database. Background jobs do not run."""
     clear_data_dir()
     clear_caches()
+    use_auth()
     monkeypatch.setattr(app_module, "PRIVATE_FEED_HOSTS", frozenset({"127.0.0.1"}))
     monkeypatch.setattr(app_module, "call_llm", lambda settings, message, prompt: "Generated text.")
     app_module.SQLModel.metadata.create_all(app_module.engine)
@@ -108,12 +113,33 @@ def app(monkeypatch):
     return app_module
 
 
-def make_client(app, base_url="https://testserver"):
+PASSWORD = "correct horse battery"
+
+
+@pytest.fixture
+def use_auth(monkeypatch):
+    """Switch to a login configuration given as environment variables."""
+    def use(**env):
+        auth = auth_module.Auth(auth_module.Config.from_env(env), f"{DATA_DIR}/auth.db")
+        auth.start()
+        monkeypatch.setattr(app_module, "AUTH", auth)
+        return auth
+    return use
+
+
+def make_client(app, base_url="https://testserver", signed_in=True):
     from fastapi.testclient import TestClient
 
     client = TestClient(app.app, base_url=base_url, raise_server_exceptions=False)
     client.get("/api/auth/status")
     client.headers["X-CSRF-Token"] = client.cookies.get("csrf_token") or ""
+    if signed_in:
+        login = {"username": "owner", "password": PASSWORD}
+        if app.AUTH.setup_required():
+            response = client.post("/api/auth/setup", json={**login, "code": app.AUTH.setup_code})
+        else:
+            response = client.post("/api/auth/login", json=login)
+        assert response.status_code == 200, response.text
     return client
 
 
@@ -154,6 +180,8 @@ class FeedServer:
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+
+            do_POST = do_GET
 
             def log_message(self, *args):
                 pass

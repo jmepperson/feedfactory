@@ -7,21 +7,9 @@ import FeedGrid from "@/components/reader/FeedGrid";
 import ArticleStream from "@/components/reader/ArticleStream";
 import ArticlePanel from "@/components/reader/ArticlePanel";
 import { useReaderStore } from "@/lib/store";
-import { useEffect } from "react";
-import { auth } from "@/lib/api";
-import { useRouter } from "next/navigation";
 
 export default function ReaderPage() {
   const { mobileView, selectedArticle, selectedFeedId, tagBrowseMode, selectedTagFilter, selectedEntityFilter, goBackToCategories } = useReaderStore();
-  const router = useRouter();
-
-  useEffect(() => {
-    auth.status().then((s) => {
-      if (s.demo_mode && !s.authenticated) {
-        router.replace("/login");
-      }
-    }).catch(() => {});
-  }, [router]);
 
   const showTopBar = mobileView === "categories";
 

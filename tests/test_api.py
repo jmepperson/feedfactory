@@ -5,7 +5,7 @@ import time
 import httpx2
 import pytest
 
-from conftest import DATA_DIR, known_bug, make_client
+from conftest import DATA_DIR, known_bug
 
 
 @pytest.mark.parametrize("path", [
@@ -73,18 +73,11 @@ def test_storage_total_counts_each_file_once(client):
     assert storage["data_dir_bytes"] <= actual * 1.5
 
 
-@known_bug("FF-022")
-def test_changes_work_over_plain_http(app):
-    """Browsers drop Secure cookies on plain HTTP, so the token must not be marked Secure there."""
-    cookie = make_client(app, "http://nas:3001").get("/api/auth/status", headers={"Cookie": ""}).headers["set-cookie"]
-    assert "secure" not in cookie.lower()
-
-
 @known_bug("FF-015")
 def test_llm_calls_do_not_block_other_requests(app, client, monkeypatch):
     monkeypatch.setattr(app, "call_llm", lambda *args: time.sleep(1) or "Text.")
     headers = {"X-CSRF-Token": client.headers["X-CSRF-Token"],
-               "Cookie": f"csrf_token={client.headers['X-CSRF-Token']}"}
+               "Cookie": "; ".join(f"{name}={value}" for name, value in client.cookies.items())}
 
     async def run():
         transport = httpx2.ASGITransport(app=app.app)

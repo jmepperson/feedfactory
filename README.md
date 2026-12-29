@@ -60,6 +60,7 @@ cd feedfactory
 
 ```bash
 cp .env.example .env
+cp compose.yml.example compose.yml
 ```
 
 Edit `.env` and set at minimum `OPENAI_API_KEY` (and `OPENAI_BASE_URL` if not using OpenAI directly).
@@ -70,7 +71,12 @@ Edit `.env` and set at minimum `OPENAI_API_KEY` (and `OPENAI_BASE_URL` if not us
 docker compose up -d
 ```
 
-The app will be available at **http://localhost:3001**.
+Open **http://localhost:3001**. The first time, it asks you to create an account with a setup code, which
+only someone who can read the server log knows:
+
+```bash
+docker compose logs feedfactory | grep "setup code"
+```
 
 ### 4. (Optional) Use a pre-built image
 
@@ -82,6 +88,25 @@ image: ghcr.io/jmepperson/feedfactory:main
 
 ---
 
+## Login
+
+- **Local account:** one username and password, created on first use. Forgotten it?
+  `docker compose exec feedfactory python auth.py reset-password`
+- **Single sign-on:** any OpenID Connect provider, such as authentik, Authelia, Keycloak, Google, Entra ID,
+  Okta or Auth0. See [docs/SSO.md](docs/SSO.md).
+- **No login:** `AUTH_MODE=none`. Anyone who can reach the app then controls it, so do this only behind a
+  proxy that handles login.
+
+Use HTTPS for anything beyond your own network: over plain HTTP, passwords and sessions can be read on the way.
+
+**Digest feeds** need no sign-in but contain a secret in their address. Copy it from a collection's menu on
+the Digest page. Replace all addresses under Settings, *Login & Security*, if one gets out.
+
+**Upgrading from a version without a login?** The app asks for the setup code once. Feed readers subscribed
+to a digest need the new address with the secret; the old one answers 401.
+
+---
+
 ## Environment Variables
 
 ### Backend
@@ -90,6 +115,11 @@ image: ghcr.io/jmepperson/feedfactory:main
 |---|---|---|---|
 | `OPENAI_API_KEY` | **Yes** | — | API key for your LLM provider |
 | `OPENAI_BASE_URL` | No | `https://router.huggingface.co/v1/chat/completions` | Base URL for any OpenAI-compatible endpoint |
+| `PUBLIC_URL` | For SSO | — | The address you open the app at, e.g. `https://feeds.example.com` |
+| `AUTH_MODE` | No | `login` | `none` turns the login off |
+| `PASSWORD_LOGIN` | No | `true` | `false` allows single sign-on only |
+| `SESSION_DAYS` | No | `30` | How long a sign-in lasts, 1 to 365 |
+| `OIDC_*` | For SSO | — | See [docs/SSO.md](docs/SSO.md) |
 | `DEMO_MODE` | No | `false` | Enable demo mode with a preset read-only account |
 | `DEMO_USER` | No | `demo` | Username for the demo account (only used when `DEMO_MODE=true`) |
 | `DEMO_PASS` | No | `demo` | Password for the demo account (only used when `DEMO_MODE=true`) |

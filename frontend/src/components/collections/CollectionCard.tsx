@@ -1,8 +1,8 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { collections, type Collection } from "@/lib/api";
-import { MoreVertical, Trash2, Pencil, Play, ToggleLeft, ToggleRight } from "lucide-react";
+import { auth, collections, type Collection } from "@/lib/api";
+import { MoreVertical, Trash2, Pencil, Play, ToggleLeft, ToggleRight, Rss } from "lucide-react";
 import { useState } from "react";
 import CollectionModal from "./CollectionModal";
 
@@ -25,6 +25,21 @@ export default function CollectionCard({ collection: col }: Props) {
     setMenuOpen(false);
     await collections.trigger(col.id);
     qc.invalidateQueries({ queryKey: ["collections"] });
+  };
+
+  const handleCopyFeed = async () => {
+    setMenuOpen(false);
+    try {
+      const url = await auth.digestFeedUrl(col.slug);
+      try {
+        await navigator.clipboard.writeText(url);
+        alert("RSS address copied. It contains a secret, so share it only with your feed reader.");
+      } catch {
+        prompt("Copy this address. It contains a secret, so share it only with your feed reader.", url);
+      }
+    } catch (err: any) {
+      alert(err.message);
+    }
   };
 
   const handleDelete = async () => {
@@ -71,6 +86,9 @@ export default function CollectionCard({ collection: col }: Props) {
               </button>
               <button onClick={() => { setMenuOpen(false); setModalOpen(true); }} className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-white/8 transition-colors">
                 <Pencil size={13} /> Edit
+              </button>
+              <button onClick={handleCopyFeed} className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-white/8 transition-colors">
+                <Rss size={13} /> Copy RSS address
               </button>
               <button onClick={handleDelete} className="flex items-center gap-2 w-full px-3 py-1.5 hover:bg-white/8 transition-colors text-danger">
                 <Trash2 size={13} /> Delete

@@ -1,6 +1,5 @@
 from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File, BackgroundTasks
-from fastapi.responses import HTMLResponse, Response, FileResponse
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response, FileResponse
 from sqlmodel import Session, SQLModel, create_engine, select, delete, Field, Relationship
 from sqlalchemy import inspect, text, UniqueConstraint
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -31,6 +30,7 @@ import secrets
 import hashlib
 import socket
 import ipaddress
+import auth as auth_module
 from sentence_transformers import SentenceTransformer
 
 from sklearn.linear_model import SGDClassifier
@@ -2434,6 +2434,7 @@ def _recreate_vec_tables(session: Session, dim: int):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     apply_pending_restore()
+    AUTH.start()
     SQLModel.metadata.create_all(engine)
     upgrade_db_schema(engine)
 
@@ -2548,13 +2549,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import RedirectResponse as StarletteRedirect
 
-DEMO_MODE = os.environ.get("DEMO_MODE", "false").lower() == "true"
-DEV_MODE = os.environ.get("DEV_MODE", "false").lower() == "true"
-DEMO_USER = os.environ.get("DEMO_USER", "demo")
-DEMO_PASS = os.environ.get("DEMO_PASS", "demo")
-_DEMO_TOKEN = hashlib.sha256(f"{DEMO_USER}:{DEMO_PASS}".encode()).hexdigest()
+AUTH = auth_module.Auth(auth_module.Config.from_env(), f"{DATA_DIR}/auth.db")
+DEMO_MODE = AUTH.config.demo
 
 # --- CSRF Protection ---
 _CSRF_COOKIE = "csrf_token"
@@ -2570,20 +2567,13 @@ def _csrf_token_matches(cookie_val: str, header_val: str) -> bool:
     return hmac.compare_digest(cookie_val, header_val)
 
 class CSRFMiddleware(BaseHTTPMiddleware):
-    HANDLER_VALIDATED = {"/login"}
-
     async def dispatch(self, request, call_next):
-        if request.method not in _CSRF_SAFE_METHODS and request.url.path not in self.HANDLER_VALIDATED:
+        if request.method not in _CSRF_SAFE_METHODS:
             cookie_token = request.cookies.get(_CSRF_COOKIE)
             header_token = request.headers.get(_CSRF_HEADER)
             if not _csrf_token_matches(cookie_token, header_token):
                 if request.url.path.startswith("/api/"):
                     return Response(content='{"detail":"CSRF validation failed"}', status_code=403, media_type="application/json")
-                if request.headers.get("HX-Request"):
-                    return HTMLResponse(
-                        '<span style="color:#ff4444;">Session expired. Please <a href="/" style="color:var(--primary);">reload the page</a>.</span>',
-                        status_code=403,
-                    )
                 return Response("CSRF validation failed", status_code=403)
 
         response = await call_next(request)
@@ -2593,29 +2583,13 @@ class CSRFMiddleware(BaseHTTPMiddleware):
                 _CSRF_COOKIE,
                 _generate_csrf_token(),
                 httponly=False,
-                secure=not DEV_MODE,
+                secure=AUTH.is_secure(request),
                 samesite="lax",
-                max_age=86400,
+                max_age=400 * 86400,  # the longest browsers allow; an open tab must not outlive it
                 path="/",
             )
 
         return response
-
-class DemoAuthMiddleware(BaseHTTPMiddleware):
-    OPEN_PREFIXES = ("/login", "/static/", "/feeds/", "/manifest.json", "/sw.js", "/api/auth/")
-
-    async def dispatch(self, request, call_next):
-        if not DEMO_MODE:
-            return await call_next(request)
-        path = request.url.path
-        if any(path.startswith(p) for p in self.OPEN_PREFIXES):
-            return await call_next(request)
-        if request.cookies.get("demo_token") == _DEMO_TOKEN:
-            return await call_next(request)
-        # Return 401 JSON for API requests so Next.js can handle auth
-        if path.startswith("/api/"):
-            return Response(content='{"detail":"Unauthorized"}', status_code=401, media_type="application/json")
-        return StarletteRedirect("/login", status_code=303)
 
 # --- Rate limiting (defense-in-depth for expensive / outbound-heavy endpoints) ---
 _rate_limit_lock = threading.Lock()
@@ -2678,15 +2652,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(CSRFMiddleware)
-app.add_middleware(DemoAuthMiddleware)
 app.add_middleware(RateLimitMiddleware)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://frontend:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Added last, so it runs first: nothing else handles a request that is not signed in.
+app.add_middleware(auth_module.AuthMiddleware, get_auth=lambda: AUTH)
+app.include_router(auth_module.create_router(lambda: AUTH))
+
+@app.get("/api/health")
+def api_health():
+    return {"ok": True}
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -3198,33 +3171,6 @@ def get_sw():
 # ==========================================
 #           JSON API ROUTES (Next.js)
 # ==========================================
-
-# --- Auth ---
-
-@app.get("/api/auth/status")
-def api_auth_status(request: Request):
-    if DEMO_MODE:
-        authenticated = request.cookies.get("demo_token") == _DEMO_TOKEN
-        return {"demo_mode": True, "authenticated": authenticated, "demo_user": DEMO_USER, "demo_pass": DEMO_PASS}
-    return {"demo_mode": False, "authenticated": True}
-
-@app.post("/api/auth/login")
-async def api_auth_login(request: Request):
-    data = await request.json()
-    username = data.get("username", "")
-    password = data.get("password", "")
-    if username == DEMO_USER and password == DEMO_PASS:
-        response = Response(content='{"ok":true}', media_type="application/json")
-        response.set_cookie("demo_token", _DEMO_TOKEN, httponly=True, secure=not DEV_MODE, samesite="lax", max_age=86400)
-        return response
-    return Response(content='{"detail":"Invalid credentials"}', status_code=401, media_type="application/json")
-
-@app.post("/api/auth/logout")
-def api_auth_logout():
-    response = Response(content='{"ok":true}', media_type="application/json")
-    response.delete_cookie("demo_token")
-    return response
-
 
 # --- Categories ---
 

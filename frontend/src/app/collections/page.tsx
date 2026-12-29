@@ -6,23 +6,14 @@ import TopBar from "@/components/layout/TopBar";
 import BottomNav from "@/components/layout/BottomNav";
 import CollectionCard from "@/components/collections/CollectionCard";
 import { Plus, Play, X } from "lucide-react";
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
-import { auth } from "@/lib/api";
+import { useState } from "react";
 
 export default function CollectionsPage() {
   const qc = useQueryClient();
-  const router = useRouter();
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [newSlug, setNewSlug] = useState("");
   const [newCatId, setNewCatId] = useState<string>("none");
-
-  useEffect(() => {
-    auth.status().then((s) => {
-      if (s.demo_mode && !s.authenticated) router.replace("/login");
-    }).catch(() => {});
-  }, [router]);
 
   const { data: colList = [], isLoading } = useQuery({
     queryKey: ["collections"],
