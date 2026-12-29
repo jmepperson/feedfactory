@@ -1,0 +1,15 @@
+.git
+.github
+.claude
+.env*
+compose.yml
+data
+docs
+frontend
+scripts
+tailscale-data
+.backup
+**/__pycache__
+*.db
+*.db-*
+*.md
