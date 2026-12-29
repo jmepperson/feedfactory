@@ -16,11 +16,13 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 
 1. **Make it buildable and patched:** FF-001, FF-002, FF-003
 2. **Safety net:** FF-040, FF-041, so the remaining fixes land with tests
-3. **Stop losing data:** FF-004 to FF-008
-4. **Digests you can trust:** FF-009 to FF-014
-5. **Responsiveness:** FF-015 to FF-017
-6. **Reader bugs:** FF-018 to FF-024
-7. Everything else, then the structural work (FF-044)
+3. **Login:** FF-038, with FF-022. Move it ahead of step 2 if the app turns out to be exposed
+4. **Stop losing data:** FF-004 to FF-008
+5. **Digests you can trust:** FF-009 to FF-014
+6. **Responsiveness:** FF-015 to FF-017
+7. **Reader bugs:** FF-018 to FF-023
+8. **Offline mode:** FF-024, after login (it stores private data in the browser) and FF-020
+9. Everything else, then the structural work (FF-044)
 
 ## Summary
 
@@ -49,7 +51,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-021 | P1 | S | Topic tags learn to match everything |
 | FF-022 | P1 | S | Every change fails over plain HTTP on a LAN |
 | FF-023 | P2 | S | Favorites view is broken |
-| FF-024 | P2 | M | Offline mode does not exist |
+| FF-024 | P2 | L | Rebuild offline mode |
 | FF-025 | P2 | S | One bad feed entry drops the rest of the feed |
 | FF-026 | P2 | M | Upgraded databases get NULL settings |
 | FF-027 | P2 | S | Vector eviction uses the strictest collection's limit for all |
@@ -63,7 +65,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-035 | P2 | S | Collection category is saved, then wiped |
 | FF-036 | P2 | S | Environment variables override the Settings page |
 | FF-037 | P2 | M | Container image and compose hardening |
-| FF-038 | P2 | L | Optional application-level authentication |
+| FF-038 | P1 | L | Built-in login and single sign-on |
 | FF-039 | P2 | S | LLM request compatibility |
 | FF-040 | P1 | M | No tests and no working linter |
 | FF-041 | P1 | S | CI publishes without checking anything |
@@ -285,12 +287,35 @@ error until its next read.
 *Reproduced.* The feed list and "Mark All Read" return 500 because `favorites` is parsed as a number,
 and the list defaults to unread only, so favorites you have read look missing.
 
-### FF-024: Offline mode does not exist
-*Reproduced.* The README advertises an offline cache, but `/sw.js` is not proxied and returns 404, so
-the service worker never registers. Proxying it is not enough: it pre-caches
-`/reader/categories`, which no longer exists, and would fail to install.
-**Decide:** rebuild it properly, or remove it along with the "offline limit" setting. That
-setting currently caps every article list at 200 instead.
+### FF-024: Rebuild offline mode
+*Reproduced:* offline mode has never worked in this frontend. `/sw.js` is not proxied and returns 404,
+so the service worker never registers, and the failure is swallowed. **Decided 2026-12-29:** rebuild it.
+
+Proxying the old worker is not enough. It pre-caches `/reader/categories`, which no longer exists, so
+it would fail to install. It would also store every GET response without limit, including settings and
+error pages, and serve stale data whenever the server takes over 3.5 seconds.
+
+**Scope**
+- [ ] Serve a new worker from the frontend (`frontend/public/sw.js` or a maintained library such as
+      Serwist), delete the one in `main.py`, and remove caches left by older versions
+- [ ] Cache the app shell and hashed build assets, so the app opens with no network
+- [ ] Save the newest unread articles and all favorites, with their text, in IndexedDB. Use the
+      "offline limit" setting for this; it currently caps every online article list at 200
+      (`main.py:3343`), which must stop
+- [ ] Cache images for saved articles, with a size limit
+- [ ] Queue read and favorite changes made offline and replay them on reconnect. Needs endpoints that
+      set a state rather than toggle it, so replays are safe
+- [ ] Show offline status, last sync time and storage used. Disable what needs the server (chat,
+      summaries, settings)
+- [ ] Never cache settings, login or API error responses. Clear saved data on logout
+- [ ] Offer a reload when a new version is deployed
+- [ ] Installable app: PNG icons (the manifest icon `/static/logo.svg` returns 404 through the frontend)
+
+**Constraint:** browsers allow service workers only over HTTPS or on `localhost`. Offline mode cannot
+work at `http://<lan-ip>:3001`; say so in the README and the UI.
+**Depends on:** FF-020, FF-038 (session expiry must not look like being offline).
+**Done when:** a Playwright test loads the app, goes offline, reopens it, reads an article, marks it
+read, reconnects, and finds the change on the server.
 
 ### FF-025: One bad feed entry drops the rest of the feed
 *Reproduced.* An entry without a link stopped the feed there (1 of 3 good entries stored). A missing
@@ -360,10 +385,42 @@ UI edits. Use them only when nothing is saved, or show the fields as locked.
 - [ ] The parser image is unpinned (`latest`)
 - [ ] `BACKEND_URL` is fixed when the frontend is built; the runtime value is ignored (*reproduced*)
 
-### FF-038: Optional application-level authentication
-*Read.* Outside demo mode there is no login, so anyone who can reach the port has full control. That is
-acceptable only behind an authenticating proxy, and the README never says so. **Now:** document it.
-**Later:** a simple password, or the proxy token check planned on `security-hardening`.
+### FF-038: Built-in login and single sign-on (P1)
+*Read.* Outside demo mode there is no login, so anyone who can reach the port has full control.
+**Decided 2026-12-29:** add a login, with SSO for self-hosted (authentik, Authelia) and commercial
+identity providers. The app must be safe without a proxy in front of it.
+
+**Proposed design**
+- **SSO through OpenID Connect**, authorization code flow with PKCE, configured from the issuer's
+  discovery URL. One implementation covers authentik, Authelia, Keycloak, Entra ID, Okta, Auth0 and
+  Google. Use a maintained library (e.g. Authlib). SAML is out of scope.
+- **Local account** for installs without an identity provider: one user, Argon2 password hash, login
+  rate limiting, and a command-line password reset. Can be disabled once SSO works.
+- **Still single-user.** SSO decides who may enter; everyone allowed in shares the same data. Separate
+  per-user data would be a much larger project.
+- **Explicit allowlist** of subjects, verified emails or groups. Refuse to start SSO without one:
+  otherwise, with a public provider such as Google, anyone with an account could sign in.
+- **Server-side sessions:** random ID in an `HttpOnly`, `SameSite=Lax` cookie, stored hashed, with
+  expiry and logout. `Secure` follows the public URL (see FF-022).
+- **Deny by default.** Every backend route needs a session except a short list: login, callback,
+  health check and the manifest.
+- **Digest RSS** (`/feeds/*.xml`) is fetched by feed readers that cannot log in. Use a secret,
+  revocable token in the URL. Existing subscribers must update their URLs; mention it in release notes.
+- **Configuration by environment variable:** issuer, client ID, client secret, allowlist and
+  `PUBLIC_URL` (needed for the callback, also used by FF-013). The secret stays out of the database
+  because backups include it.
+- **Upgrade path:** an install with no login configured shows a setup page that requires a one-time
+  code from the server log, so a stranger cannot claim it first. `AUTH_MODE=none` is an explicit
+  opt-out for deployments behind a proxy, and logs a warning at startup.
+- Rebuild the demo login on the same sessions; its cookie is currently a fixed value derived from the
+  demo credentials.
+
+**Order:** (1) sessions, local account, deny by default, feed tokens; (2) OIDC; (3) setup guides.
+Trusting identity headers from a proxy is left out: it is easy to misconfigure, and OIDC covers
+the same providers. The Cloudflare Access check planned on `security-hardening` stays optional.
+**Done when:** a test walks every registered route and confirms it rejects anonymous requests unless
+listed as public; login is tested end to end against real authentik and Authelia containers and
+one commercial provider; a user outside the allowlist is refused; restore does not revive old sessions.
 
 ### FF-039: LLM request compatibility
 *Read.* Requests always send `max_tokens` and `temperature`, which some newer models reject, and an
@@ -376,6 +433,8 @@ messages.
 - [ ] Quick start omits copying `compose.yml.example`, so `docker compose up` fails
 - [ ] `DEMO_MODE`, `DEMO_USER`, `DEMO_PASS` and `HF_TOKEN` are documented but not passed by the
       example compose file
+- [ ] Say that there is no login yet and the app must not be exposed directly (until FF-038)
+- [ ] Offline reading is advertised but does not work (until FF-024)
 - [ ] `HF_TOKEN` is the fallback LLM key, not a model download token
 - [ ] The demo account is described as read-only; it is not
 - [ ] K-means is gone; clustering is HDBSCAN only
@@ -414,8 +473,8 @@ once tests exist, not before.
 
 ## Decisions needed
 
-1. **Offline mode (FF-024):** rebuild or remove?
-2. **Exposure (FF-038):** always behind an authenticating proxy, or must it be safe on its own?
-3. **Internal feeds (FF-003):** should feeds on private addresses be allowed?
-4. **Collection categories (FF-035):** keep or drop?
-5. **Favorites (FF-005):** keep favorited articles when their feed is deleted?
+1. **Internal feeds (FF-003):** should feeds on private addresses be allowed?
+2. **Collection categories (FF-035):** keep or drop?
+3. **Favorites (FF-005):** keep favorited articles when their feed is deleted?
+
+**Decided 2026-12-29:** rebuild offline mode (FF-024); add a built-in login with SSO (FF-038).

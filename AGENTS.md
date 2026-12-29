@@ -97,8 +97,8 @@ collection means deleting its dependent and `vec_*` rows by hand.
 
 **Settings.** `OPENAI_BASE_URL` and `OPENAI_API_KEY` overwrite the saved values on every start.
 
-**Auth.** There is none outside demo mode; the deployment is expected to sit behind an
-authenticating proxy. Treat every endpoint as reachable by anyone who can reach the app.
+**Auth.** There is none outside demo mode. A built-in login with SSO is planned (FF-038). Do not
+assume a proxy protects the app: treat every endpoint as reachable by anyone who can reach it.
 
 ## Conventions
 
