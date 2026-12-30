@@ -14,7 +14,8 @@ file, so this is the only place to edit.
    - an AI identity as the commit author
 2. **This repository is public.** Never commit secrets, `.env`, databases, private hostnames, or
    working exploit steps for an unpatched vulnerability.
-3. **Pushing to `main` publishes images** once the checks pass. Work on a branch.
+3. **Work reaches `main` only through `testing`**, and only when the maintainer asks. Pushing to `main`
+   publishes images. See [Branches and releases](#branches-and-releases).
 4. **Never load pickles (including `joblib`) from the database.** It can come from an uploaded backup.
 
 ## What this is
@@ -78,6 +79,33 @@ fails until you remove the marker. Never add the marker to hide a new failure.
 
 There are no automated frontend tests, so check a frontend change in a real browser at desktop and
 mobile widths. Say what you verified and what you did not.
+
+## Branches and releases
+
+`development branch` → `testing` → `main`
+
+| Step | How | Builds images? |
+|---|---|---|
+| Develop | Branch from `testing`. Push, and let the checks pass | Checked, not published |
+| Collect | Merge finished work into `testing`: features, fixes, dependency updates | No. Tests and lint only |
+| Try it out | Run the *build and push* workflow by hand on `testing` | Publishes the `testing` tag |
+| Release | Fast-forward `main` to `testing` | Publishes the `main` tag, one build for everything |
+
+```bash
+gh workflow run build-and-push.yml --ref testing      # or Actions > build and push > Run workflow
+git fetch origin && git push origin origin/testing:refs/heads/main      # release
+```
+
+- **Ask first** before a `testing` build or a release. Merging into `testing` is fine once the maintainer has
+  approved the work.
+- Target pull requests at `testing`, never `main`. Only a fast-forward goes to `main`, so the two never
+  diverge. If the push is refused, find out why; do not force it.
+- After merging several things, run `scripts/smoke-test.sh` on `testing` if you can: merges skip the
+  container check, so only a build would otherwise catch a bad combination.
+- To run a `testing` build, set both image tags in `compose.yml` to `testing` and use a **copy** of the data
+  directory: a newer version may upgrade the database in a way `main` cannot read.
+- Dependabot reads `.github/dependabot.yml` from `main`. Its version updates target `testing`; its security
+  updates always target `main`, so change their base to `testing` before merging.
 
 ## How the backend works
 

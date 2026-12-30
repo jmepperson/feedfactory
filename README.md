@@ -168,4 +168,9 @@ npm run dev   # starts on localhost:3000, proxies /api/* → localhost:8000
 
 ## CI/CD
 
-Pushing to `main` triggers `.github/workflows/build-and-push.yml`, which builds multi-architecture images (amd64 and arm64) and pushes them to `ghcr.io/jmepperson/feedfactory`.
+Work is collected on the `testing` branch, where merging runs the tests but builds no images. Moving `main` to
+`testing` publishes multi-architecture images (amd64 and arm64) tagged `main` to
+`ghcr.io/jmepperson/feedfactory` and `ghcr.io/jmepperson/feedfactory-frontend`.
+
+To publish images tagged `testing` for trying something out, run the *build and push* workflow by hand on the
+`testing` branch. Both kinds pass the checks first. See `AGENTS.md` for the full workflow.

@@ -1,6 +1,6 @@
 name: checks
 
-# Runs on every branch and pull request, and again before images are published from main.
+# Runs on every branch and pull request, and again before images are published.
 on:
   pull_request:
   push:
@@ -42,7 +42,10 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
 
+  # Builds both images, without publishing them. Skipped for merges into testing: the pull request or
+  # branch was already checked, and the combined result is checked when images are published.
   containers:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/testing') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -74,6 +74,7 @@ stub in place of the MiniLM model. Docker, a real LLM and the Mercury parser wer
 | FF-044 | P3 | L | Split up `main.py` |
 | FF-045 | P2 | S | The article parser can reach the internal network |
 | FF-046 | P3 | S | Dependabot cannot update the Python packages |
+| FF-047 | P3 | M | Major upgrades that need migration work |
 
 ---
 
@@ -397,6 +398,14 @@ parser on a network that can reach only the internet.
 it downloads the spaCy model named by URL in `requirements.in`. Until it is fixed, run
 `scripts/lock.sh --upgrade` by hand. **Fix:** move the model out of `requirements.in`, for example into its
 own `Dockerfile` step with a pinned checksum.
+
+### FF-047: Major upgrades that need migration work (P3)
+Dependabot offered these on 2026-12-29 and they were declined. It is told to stay quiet about them.
+- **Tailwind 4:** the build fails until the PostCSS plugin and the configuration are migrated. Compare every
+  theme before and after.
+- **ESLint 10 and TypeScript 7:** `eslint-config-next` 15 does not support them. Do them with Next.js 16.
+- **Python 3.15:** `hdbscan` 0.8.44 has no ready-made package for it, and the lock file and tests use 3.12.
+  Move all three together.
 
 ---
 
